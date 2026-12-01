@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kanbo</title>
+<style>
+:root{color-scheme:dark;--bg:#111318;--panel:#191c23;--line:#30343e;--text:#e8eaf0;--muted:#a0a7b6;--accent:#a8a2ff;--green:#62d6a6;--warn:#f0b55a;--bad:#f08080}
+@media (prefers-color-scheme: light){:root{color-scheme:light;--bg:#f4f5f8;--panel:#fff;--line:#dce0e8;--text:#232735;--muted:#646d80;--accent:#5145b8;--green:#087e57;--warn:#9a6200;--bad:#b3261e}}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.65 system-ui,sans-serif;background:var(--bg);color:var(--text);height:100vh;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:12px;padding:10px 18px;border-bottom:1px solid var(--line)}
+.brand{font-size:18px;font-weight:750}.brand span{color:var(--accent)}
+.muted,small{color:var(--muted)}.spacer{flex:1}
+.shell{flex:1;min-height:0;display:grid;grid-template-columns:320px 320px minmax(0,1fr)}
+.pane{min-height:0;overflow:auto;border-right:1px solid var(--line);padding:14px}
+.pane:last-child{border-right:0}
+h2{font-size:13px;color:var(--muted);font-weight:600;margin:0 0 10px;letter-spacing:.5px}
+h3{font-size:14px;margin:18px 0 6px}
+h1{font-size:20px;margin:0 0 4px}
+button,input,select,textarea{font:inherit;color:inherit}
+button,select{background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:6px 10px;cursor:pointer}
+button:hover{border-color:var(--accent)}button:disabled{opacity:.45;cursor:default}
+.primary{background:var(--accent);color:var(--bg);font-weight:700;border:0}
+textarea,input[type=text]{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;width:100%}
+textarea{min-height:90px;resize:vertical}
+form{display:grid;gap:8px;margin-bottom:18px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.item{padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);margin-bottom:8px}
+.item.click{cursor:pointer}.item.click:hover,.item.selected{border-color:var(--accent)}
+.item .body{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.pill{font-size:11px;border:1px solid var(--line);border-radius:20px;padding:1px 8px;color:var(--muted);white-space:nowrap}
+.pill.go{color:var(--green);border-color:var(--green)}.pill.wait{color:var(--warn);border-color:var(--warn)}.pill.bad{color:var(--bad);border-color:var(--bad)}.pill.run{color:var(--accent);border-color:var(--accent)}
+.notice{border-left:2px solid var(--accent);padding:8px 12px;background:var(--panel);margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.notice.warn{border-color:var(--warn)}.notice.bad{border-color:var(--bad)}
+.text{white-space:pre-wrap;overflow-wrap:anywhere}
+details{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px;background:var(--panel)}
+summary{cursor:pointer}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 ui-monospace,monospace;margin:8px 0 0;color:var(--muted)}
+.empty{color:var(--muted);padding:20px 0}
+#err{color:var(--bad)}
+@media(max-width:980px){body{height:auto}.shell{grid-template-columns:1fr}.pane{border-right:0;border-bottom:1px solid var(--line);overflow:visible}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span>✳</span> Kanbo</div>
+  <span class="muted">段階1 · 手動入力から承認まで</span>
+  <div class="spacer"></div>
+  <span id="err"></span>
+  <span class="pill" id="conn">接続中…</span>
+</header>
+<div class="shell">
+  <section class="pane">
+    <h2>秘書に渡す</h2>
+    <form id="form">
+      <div class="row">
+        <select id="channel" aria-label="経路"><option>手動</option><option>メール</option><option>Teams</option></select>
+        <input type="text" id="from" placeholder="送信者（空欄なら自分）" style="flex:1;width:auto" aria-label="送信者">
+      </div>
+      <textarea id="text" placeholder="依頼や、届いたメッセージを貼り付ける…" required aria-label="本文"></textarea>
+      <button class="primary" type="submit">渡す</button>
+    </form>
+    <h2>受信</h2>
+    <div id="events"></div>
+  </section>
+  <section class="pane">
+    <h2>タスク</h2>
+    <div id="tasks"></div>
+  </section>
+  <section class="pane" id="detail"><div class="empty">タスクを選ぶと、秘書の調査結果と返信案がここに表示されます。</div></section>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const time = ms => new Date(ms).toLocaleString('ja-JP', {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'});
+
+const TASK_STATE = {
+  triaged: ['順番待ち', 'run'], running: ['秘書が作業中', 'run'], waiting_human: ['回答待ち', 'wait'],
+  awaiting_approval: ['確認待ち', 'wait'], done: ['完了', 'go'], failed: ['失敗', 'bad'],
+};
+const EVENT_STATE = { received: ['分類中', 'run'], task: ['タスク化', 'go'], no_task: ['タスク化しない', ''], error: ['分類失敗', 'bad'] };
+const TRACE_KIND = { triage: '受信の分類', work: '調査と返信案', human_override: '人間による上書き' };
+const pill = ([label, cls]) => `<span class="pill ${cls}">${esc(label)}</span>`;
+
+let state = { events: [], tasks: [] };
+let selected = decodeURIComponent(location.hash.slice(1)) || null;   // selected task id, kept in the URL
+let renderedKey = '';     // what the detail pane currently shows; avoids clobbering text being typed
+
+async function api(method, url, body) {
+  const res = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+function showError(e) { $('#err').textContent = e ? e.message : ''; }
+async function act(fn) { try { showError(null); await fn(); await refresh(); } catch (e) { showError(e); } }
+
+function renderLists() {
+  $('#events').innerHTML = state.events.map(e => `
+    <div class="item ${e.task_id ? 'click' : ''}" ${e.task_id ? `data-open="${esc(e.task_id)}"` : ''}>
+      <div class="row"><small>${esc(e.channel)} · ${esc(e.from)} · ${time(e.received_at)}</small><div class="spacer"></div>${pill(EVENT_STATE[e.state] || [e.state, ''])}</div>
+      <div class="body">${esc(e.text)}</div>
+      ${e.reason && e.state !== 'task' ? `<small>${esc(e.reason)}</small>` : ''}
+      ${e.state === 'no_task' || e.state === 'error' ? `<div><button data-promote="${esc(e.id)}">タスクにする</button></div>` : ''}
+    </div>`).join('') || '<div class="empty">まだ何も届いていません。</div>';
+
+  const order = { waiting_human: 0, awaiting_approval: 0, failed: 1, running: 2, triaged: 2, done: 3 };
+  const tasks = [...state.tasks].sort((a, b) => (order[a.state] - order[b.state]) || (b.created_at - a.created_at));
+  $('#tasks').innerHTML = tasks.map(t => `
+    <div class="item click ${t.id === selected ? 'selected' : ''}" data-open="${esc(t.id)}">
+      <div class="row">${pill(TASK_STATE[t.state] || [t.state, ''])}<div class="spacer"></div><small>${time(t.created_at)}</small></div>
+      <div>${esc(t.title)}</div>
+    </div>`).join('') || '<div class="empty">タスクはありません。</div>';
+}
+
+function renderDetail(d) {
+  const t = d.task;
+  let h = `<div class="row"><h1>${esc(t.title)}</h1><div class="spacer"></div>${pill(TASK_STATE[t.state] || [t.state, ''])}</div>`;
+  h += `<h3>元のメッセージ</h3>` + d.sources.map(s => `<div class="notice"><small>${esc(s.channel)} · ${esc(s.from)} · ${time(s.received_at)}</small>\n${esc(s.text)}</div>`).join('');
+
+  if (t.state === 'triaged' || t.state === 'running') h += `<div class="notice">秘書が作業しています。終わるとここに結果が表示されます。</div>`;
+  if (t.state === 'failed') h += `<div class="notice bad">実行に失敗しました：${esc(t.last_error)}</div><button data-retry>もう一度実行する</button>`;
+  if (t.research) h += `<h3>秘書の調査結果</h3><div class="text">${esc(t.research)}</div>`;
+
+  if (t.state === 'waiting_human') {
+    h += `<h3>秘書からの質問</h3><div class="notice warn">${esc(t.question)}</div>
+      <textarea id="answer" placeholder="回答を書く…"></textarea><div class="row" style="margin-top:8px"><button class="primary" data-answer>回答して再開</button></div>`;
+  }
+  if (t.state === 'awaiting_approval') {
+    if (t.draft) {
+      h += `<h3>返信案</h3><textarea id="draft" style="min-height:180px">${esc(t.draft)}</textarea>
+        <div class="row" style="margin-top:8px"><button class="primary" data-approve>返信案を承認して完了</button><small>承認しても送信はされません。</small></div>`;
+    } else {
+      h += `<div class="row" style="margin-top:12px"><button class="primary" data-approve>確認して完了</button></div>`;
+    }
+    h += `<h3>やり直しを指示</h3><textarea id="answer" placeholder="例：もっと短く。候補日は火曜と木曜で。"></textarea>
+      <div class="row" style="margin-top:8px"><button data-answer>指示してやり直す</button></div>`;
+  }
+  if (t.state === 'done' && t.draft) h += `<h3>承認した返信案</h3><div class="notice text">${esc(t.draft)}</div>`;
+
+  if (d.messages.length) {
+    h += `<h3>やり取り</h3>` + d.messages.map(m => `<div class="notice ${m.who === 'human' ? '' : 'warn'}"><small>${m.who === 'human' ? 'あなた' : '秘書'} · ${time(m.at)}</small>\n${esc(m.text)}</div>`).join('');
+  }
+  if (d.traces.length) {
+    h += `<h3>判断の記録</h3>` + d.traces.map(tr => {
+      let out = tr.output;
+      try { out = JSON.stringify(JSON.parse(tr.output), null, 2); } catch {}
+      const meta = [tr.model, tr.duration_ms ? (tr.duration_ms / 1000).toFixed(1) + '秒' : '', tr.cost_usd ? '$' + tr.cost_usd.toFixed(4) : ''].filter(Boolean).join(' · ');
+      return `<details><summary>${esc(TRACE_KIND[tr.kind] || tr.kind)} <small>${time(tr.at)}${meta ? ' · ' + esc(meta) : ''}</small>${tr.error ? ' <span class="pill bad">失敗</span>' : ''}</summary>
+        ${tr.error ? `<pre>エラー：${esc(tr.error)}</pre>` : ''}<pre>${esc(out)}</pre></details>`;
+    }).join('');
+  }
+  $('#detail').innerHTML = h;
+}
+
+async function refresh() {
+  state = await api('GET', '/api/state');
+  renderLists();
+  if (!selected) return;
+  let d;
+  try { d = await api('GET', '/api/tasks/' + encodeURIComponent(selected)); } catch { return; }
+  const key = [d.task.id, d.task.state, d.task.updated_at, d.traces.length, d.messages.length].join('|');
+  if (key !== renderedKey) { renderedKey = key; renderDetail(d); }
+}
+
+document.addEventListener('click', e => {
+  const promote = e.target.closest('[data-promote]');
+  if (promote) return act(() => api('POST', `/api/events/${encodeURIComponent(promote.dataset.promote)}/promote`, {}));
+  const open = e.target.closest('[data-open]');
+  if (open) { selected = open.dataset.open; history.replaceState(null, '', '#' + encodeURIComponent(selected)); renderedKey = ''; return act(async () => {}); }
+  if (!selected) return;
+  const base = '/api/tasks/' + encodeURIComponent(selected);
+  if (e.target.closest('[data-approve]')) return act(() => api('POST', base + '/approve', { draft: $('#draft') ? $('#draft').value : '' }));
+  if (e.target.closest('[data-retry]')) return act(() => api('POST', base + '/reply', { text: '' }));
+  if (e.target.closest('[data-answer]')) {
+    const text = $('#answer').value.trim();
+    if (!text) { $('#answer').focus(); return; }
+    return act(() => api('POST', base + '/reply', { text }));
+  }
+});
+
+$('#form').addEventListener('submit', e => {
+  e.preventDefault();
+  act(async () => {
+    await api('POST', '/api/events', { channel: $('#channel').value, from: $('#from').value.trim(), text: $('#text').value });
+    $('#text').value = '';
+  });
+});
+
+const es = new EventSource('/api/stream');
+es.addEventListener('changed', () => refresh().catch(showError));
+es.onopen = () => { $('#conn').textContent = '● 接続中'; $('#conn').className = 'pill go'; };
+es.onerror = () => { $('#conn').textContent = '切断 · 再接続中'; $('#conn').className = 'pill bad'; };
+</script>
+</body>
+</html>

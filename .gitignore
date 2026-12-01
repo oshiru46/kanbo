@@ -1,0 +1,13 @@
+# build output and local data
+/bin/
+/data/
+
+# spike run outputs (contain local paths and session details)
+/spike/01-claude-headless/events.jsonl
+/spike/01-claude-headless/stream.jsonl
+/spike/01-claude-headless/resume.json
+/spike/01-claude-headless/work/
+/spike/02-triage/results.jsonl
+
+# real messages used for triage evaluation: private, never commit
+/spike/02-triage/messages.jsonl

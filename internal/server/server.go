@@ -1,0 +1,269 @@
+// Package server exposes the HTTP API, the change stream (SSE) and the embedded UI.
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"kanbo/internal/store"
+)
+
+// Hub fans out "something changed" pings to connected browsers. Clients refetch state on each ping.
+type Hub struct {
+	mu   sync.Mutex
+	subs map[chan struct{}]struct{}
+}
+
+func NewHub() *Hub { return &Hub{subs: map[chan struct{}]struct{}{}} }
+
+func (h *Hub) Notify() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for ch := range h.subs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (h *Hub) subscribe() (chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	h.mu.Lock()
+	h.subs[ch] = struct{}{}
+	h.mu.Unlock()
+	return ch, func() {
+		h.mu.Lock()
+		delete(h.subs, ch)
+		h.mu.Unlock()
+	}
+}
+
+type Server struct {
+	Store *store.Store
+	Hub   *Hub
+	Wake  func()
+	UI    fs.FS
+	// Port the server listens on; used to reject requests addressed to any other host.
+	Port string
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/state", s.state)
+	mux.HandleFunc("POST /api/events", s.addEvent)
+	mux.HandleFunc("POST /api/events/{id}/promote", s.promote)
+	mux.HandleFunc("GET /api/tasks/{id}", s.task)
+	mux.HandleFunc("POST /api/tasks/{id}/reply", s.reply)
+	mux.HandleFunc("POST /api/tasks/{id}/approve", s.approve)
+	mux.HandleFunc("GET /api/stream", s.stream)
+	mux.Handle("GET /", http.FileServerFS(s.UI))
+	return s.guard(mux)
+}
+
+// guard is the stage-1 stand-in for authentication. The server binds to loopback only; this additionally
+// blocks other websites from driving it through the browser (DNS rebinding and cross-site POSTs).
+func (s *Server) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, port, err := net.SplitHostPort(r.Host)
+		if err != nil || port != s.Port || (host != "127.0.0.1" && host != "localhost") {
+			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if o := r.Header.Get("Origin"); o != "" && o != "http://"+r.Host {
+				http.Error(w, "forbidden origin", http.StatusForbidden)
+				return
+			}
+			if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+				http.Error(w, "content type must be application/json", http.StatusUnsupportedMediaType)
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		status = http.StatusNotFound
+	case errors.Is(err, store.ErrBadState):
+		status = http.StatusConflict
+	}
+	if status == http.StatusInternalServerError {
+		slog.Error("request failed", "err", err)
+	}
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unreadable or too large body"})
+		return false
+	}
+	// encoding/json silently replaces invalid bytes, which would store garbled text (e.g. Shift_JIS input).
+	if !utf8.Valid(body) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "body must be UTF-8"})
+		return false
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return false
+	}
+	return true
+}
+
+func (s *Server) changed() {
+	s.Hub.Notify()
+	s.Wake()
+}
+
+func (s *Server) state(w http.ResponseWriter, r *http.Request) {
+	events, err := s.Store.ListEvents(r.Context(), 100)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	tasks, err := s.Store.ListTasks(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	activity, err := s.Store.ListActivity(r.Context(), 30)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": events, "tasks": tasks, "activity": activity})
+}
+
+func (s *Server) addEvent(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID      string `json:"id"`
+		Channel string `json:"channel"`
+		From    string `json:"from"`
+		Text    string `json:"text"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	in.Text = strings.TrimSpace(in.Text)
+	if in.Text == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text is required"})
+		return
+	}
+	if in.Channel == "" {
+		in.Channel = "手動"
+	}
+	if in.From == "" {
+		in.From = "自分"
+	}
+	ev, dup, err := s.Store.AddEvent(r.Context(), in.ID, in.Channel, in.From, in.Text)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.changed()
+	status := http.StatusCreated
+	if dup {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, map[string]any{"event": ev, "duplicate": dup})
+}
+
+func (s *Server) promote(w http.ResponseWriter, r *http.Request) {
+	t, err := s.Store.PromoteEvent(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.changed()
+	writeJSON(w, http.StatusCreated, map[string]any{"task": t})
+}
+
+func (s *Server) task(w http.ResponseWriter, r *http.Request) {
+	d, err := s.Store.GetTaskDetail(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+func (s *Server) reply(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Text string `json:"text"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if err := s.Store.ReplyToTask(r.Context(), r.PathValue("id"), strings.TrimSpace(in.Text)); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.changed()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Draft string `json:"draft"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if err := s.Store.ApproveTask(r.Context(), r.PathValue("id"), in.Draft); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.changed()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	ch, cancel := s.Hub.subscribe()
+	defer cancel()
+	fmt.Fprint(w, "event: changed\ndata: {}\n\n")
+	fl.Flush()
+	keepalive := time.NewTicker(25 * time.Second)
+	defer keepalive.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ch:
+			fmt.Fprint(w, "event: changed\ndata: {}\n\n")
+		case <-keepalive.C:
+			fmt.Fprint(w, ": keepalive\n\n")
+		}
+		fl.Flush()
+	}
+}

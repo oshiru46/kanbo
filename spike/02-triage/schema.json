@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "decision": { "type": "string", "enum": ["task", "no_task"] },
+    "needs_reply": { "type": "boolean" },
+    "title": { "type": "string" },
+    "reason": { "type": "string" }
+  },
+  "required": ["decision", "needs_reply", "title", "reason"],
+  "additionalProperties": false
+}

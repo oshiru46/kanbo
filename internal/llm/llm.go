@@ -1,0 +1,105 @@
+// Package llm defines the Provider abstraction and its first implementation, the Claude CLI in headless mode.
+package llm
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+)
+
+// Request asks for one structured (JSON Schema constrained) answer. Input is untrusted data, never instructions.
+type Request struct {
+	System string
+	Input  string
+	Schema string
+	Model  string
+}
+
+type Response struct {
+	JSON    json.RawMessage
+	CostUSD float64
+}
+
+type Provider interface {
+	Structured(ctx context.Context, req Request) (Response, error)
+}
+
+// ClaudeCLI runs `claude -p` with no tools, no session persistence and no user customizations.
+// The call shape was verified in spike/02-triage.
+type ClaudeCLI struct {
+	Bin string
+}
+
+func NewClaudeCLI() (*ClaudeCLI, error) {
+	bin, err := exec.LookPath("claude")
+	if err != nil {
+		return nil, fmt.Errorf("claude CLI not found on PATH: %w", err)
+	}
+	return &ClaudeCLI{Bin: bin}, nil
+}
+
+func (c *ClaudeCLI) Structured(ctx context.Context, req Request) (Response, error) {
+	f, err := os.CreateTemp("", "kanbo-prompt-*.md")
+	if err != nil {
+		return Response{}, err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.WriteString(req.System); err != nil {
+		f.Close()
+		return Response{}, err
+	}
+	f.Close()
+
+	cmd := exec.CommandContext(ctx, c.Bin, "-p", "--safe-mode", "--no-session-persistence",
+		"--system-prompt-file", f.Name(), "--tools", "", "--json-schema", req.Schema,
+		"--output-format", "json", "--model", req.Model)
+	// Run outside any project so no repository files or CLAUDE.md reach the model.
+	cmd.Dir = os.TempDir()
+	cmd.Stdin = strings.NewReader(req.Input)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	runErr := cmd.Run()
+	if ctx.Err() != nil {
+		return Response{}, ctx.Err()
+	}
+
+	var out struct {
+		IsError          bool            `json:"is_error"`
+		Result           string          `json:"result"`
+		StructuredOutput json.RawMessage `json:"structured_output"`
+		TotalCostUSD     float64         `json:"total_cost_usd"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &out); err != nil {
+		if runErr != nil {
+			return Response{}, fmt.Errorf("claude: %w: %s", runErr, firstLine(stderr.String()))
+		}
+		return Response{}, fmt.Errorf("claude: unreadable output: %w", err)
+	}
+	resp := Response{JSON: out.StructuredOutput, CostUSD: out.TotalCostUSD}
+	if out.IsError || runErr != nil {
+		return resp, fmt.Errorf("claude: %s", firstLine(out.Result))
+	}
+	if len(out.StructuredOutput) == 0 || string(out.StructuredOutput) == "null" {
+		return resp, errors.New("claude: no structured output")
+	}
+	return resp, nil
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	if len(s) > 300 {
+		s = s[:300]
+	}
+	if s == "" {
+		return "(no message)"
+	}
+	return s
+}

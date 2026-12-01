@@ -1,0 +1,671 @@
+// Package store owns all persistent state: source events, tasks, jobs, traces and the activity log.
+// Consistency rules (state transitions, idempotency, job leasing) live here, not in the model.
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+var (
+	ErrNotFound = errors.New("not found")
+	ErrBadState = errors.New("operation not allowed in the current state")
+)
+
+// Task states. Transitions are validated against allowedTransitions.
+const (
+	TaskTriaged          = "triaged"
+	TaskRunning          = "running"
+	TaskWaitingHuman     = "waiting_human"
+	TaskAwaitingApproval = "awaiting_approval"
+	TaskDone             = "done"
+	TaskFailed           = "failed"
+)
+
+// Event states.
+const (
+	EventReceived = "received"
+	EventTask     = "task"
+	EventNoTask   = "no_task"
+	EventError    = "error"
+)
+
+const (
+	JobTriage = "triage"
+	JobWork   = "work"
+)
+
+var allowedTransitions = map[string][]string{
+	TaskTriaged:          {TaskRunning},
+	TaskRunning:          {TaskRunning, TaskWaitingHuman, TaskAwaitingApproval, TaskFailed},
+	TaskWaitingHuman:     {TaskTriaged},
+	TaskAwaitingApproval: {TaskTriaged, TaskDone},
+	TaskFailed:           {TaskTriaged},
+	TaskDone:             {},
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS events (
+  id TEXT PRIMARY KEY,
+  channel TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  body TEXT NOT NULL,
+  state TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  task_id TEXT NOT NULL DEFAULT '',
+  received_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  state TEXT NOT NULL,
+  needs_reply INTEGER NOT NULL DEFAULT 0,
+  research TEXT NOT NULL DEFAULT '',
+  draft TEXT NOT NULL DEFAULT '',
+  question TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS task_sources (
+  task_id TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  PRIMARY KEY (task_id, event_id)
+);
+CREATE TABLE IF NOT EXISTS task_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT NOT NULL,
+  who TEXT NOT NULL,
+  text TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS approvals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT NOT NULL,
+  draft TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  ref TEXT NOT NULL,
+  state TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL,
+  run_after INTEGER NOT NULL,
+  lease_until INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, run_after);
+CREATE TABLE IF NOT EXISTS traces (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  event_id TEXT NOT NULL DEFAULT '',
+  task_id TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  input TEXT NOT NULL DEFAULT '',
+  output TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  cost_usd REAL NOT NULL DEFAULT 0,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS activity (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  ref TEXT NOT NULL,
+  text TEXT NOT NULL
+);
+`
+
+type Event struct {
+	ID         string `json:"id"`
+	Channel    string `json:"channel"`
+	Sender     string `json:"from"`
+	Body       string `json:"text"`
+	State      string `json:"state"`
+	Reason     string `json:"reason"`
+	TaskID     string `json:"task_id"`
+	ReceivedAt int64  `json:"received_at"`
+}
+
+type Task struct {
+	ID         string `json:"id"`
+	Title      string `json:"title"`
+	State      string `json:"state"`
+	NeedsReply bool   `json:"needs_reply"`
+	Research   string `json:"research"`
+	Draft      string `json:"draft"`
+	Question   string `json:"question"`
+	LastError  string `json:"last_error"`
+	CreatedAt  int64  `json:"created_at"`
+	UpdatedAt  int64  `json:"updated_at"`
+}
+
+type Message struct {
+	Who  string `json:"who"`
+	Text string `json:"text"`
+	At   int64  `json:"at"`
+}
+
+type Trace struct {
+	ID         int64   `json:"id"`
+	Kind       string  `json:"kind"`
+	EventID    string  `json:"event_id"`
+	TaskID     string  `json:"task_id"`
+	Model      string  `json:"model"`
+	Input      string  `json:"input"`
+	Output     string  `json:"output"`
+	Error      string  `json:"error"`
+	CostUSD    float64 `json:"cost_usd"`
+	DurationMS int64   `json:"duration_ms"`
+	At         int64   `json:"at"`
+}
+
+type Activity struct {
+	At   int64  `json:"at"`
+	Type string `json:"type"`
+	Ref  string `json:"ref"`
+	Text string `json:"text"`
+}
+
+type Job struct {
+	ID          int64
+	Kind        string
+	Ref         string
+	Attempts    int
+	MaxAttempts int
+}
+
+type TaskDetail struct {
+	Task     Task      `json:"task"`
+	Sources  []Event   `json:"sources"`
+	Messages []Message `json:"messages"`
+	Traces   []Trace   `json:"traces"`
+}
+
+type Store struct{ db *sql.DB }
+
+type querier interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func Open(path string) (*Store, error) {
+	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)")
+	if err != nil {
+		return nil, err
+	}
+	// One connection: SQLite has a single writer, and this keeps transactions strictly serialized.
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("init schema: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func nowMS() int64 { return time.Now().UnixMilli() }
+
+func newID(prefix string) string {
+	b := make([]byte, 8)
+	rand.Read(b)
+	return prefix + "_" + hex.EncodeToString(b)
+}
+
+func (s *Store) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func enqueue(ctx context.Context, q querier, kind, ref string, now int64) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO jobs(kind,ref,state,max_attempts,run_after,created_at) VALUES(?,?,'queued',3,?,?)`, kind, ref, now, now)
+	return err
+}
+
+func logActivity(ctx context.Context, q querier, typ, ref, text string, now int64) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO activity(at,type,ref,text) VALUES(?,?,?,?)`, now, typ, ref, text)
+	return err
+}
+
+// ---- events ----
+
+const eventCols = `id,channel,sender,body,state,reason,task_id,received_at`
+
+func scanEvent(row interface{ Scan(...any) error }) (Event, error) {
+	var e Event
+	err := row.Scan(&e.ID, &e.Channel, &e.Sender, &e.Body, &e.State, &e.Reason, &e.TaskID, &e.ReceivedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return e, ErrNotFound
+	}
+	return e, err
+}
+
+func getEvent(ctx context.Context, q querier, id string) (Event, error) {
+	return scanEvent(q.QueryRowContext(ctx, `SELECT `+eventCols+` FROM events WHERE id=?`, id))
+}
+
+func (s *Store) GetEvent(ctx context.Context, id string) (Event, error) {
+	return getEvent(ctx, s.db, id)
+}
+
+// AddEvent stores an incoming message and queues its triage in one transaction.
+// A repeated id is not processed again; the existing event is returned with dup=true.
+func (s *Store) AddEvent(ctx context.Context, id, channel, sender, body string) (ev Event, dup bool, err error) {
+	if id == "" {
+		id = newID("ev")
+	}
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		now := nowMS()
+		res, err := tx.ExecContext(ctx, `INSERT INTO events(id,channel,sender,body,state,received_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
+			id, channel, sender, body, EventReceived, now)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			dup = true
+			ev, err = getEvent(ctx, tx, id)
+			return err
+		}
+		if err := enqueue(ctx, tx, JobTriage, id, now); err != nil {
+			return err
+		}
+		if err := logActivity(ctx, tx, "event_received", id, channel+" から受信", now); err != nil {
+			return err
+		}
+		ev, err = getEvent(ctx, tx, id)
+		return err
+	})
+	return ev, dup, err
+}
+
+// ResolveEventNoTask records that triage decided not to create a task. No-op unless the event is still untriaged.
+func (s *Store) ResolveEventNoTask(ctx context.Context, eventID, reason string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE events SET state=?, reason=? WHERE id=? AND state=?`, EventNoTask, reason, eventID, EventReceived)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil
+		}
+		return logActivity(ctx, tx, "event_no_task", eventID, "タスク化しないと判定", nowMS())
+	})
+}
+
+// MarkEventError records that triage failed permanently, so a human can decide.
+func (s *Store) MarkEventError(ctx context.Context, eventID, msg string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE events SET state=?, reason=? WHERE id=? AND state=?`, EventError, msg, eventID, EventReceived)
+	return err
+}
+
+func createTask(ctx context.Context, tx *sql.Tx, ev Event, title string, needsReply bool, reason, activityText string) (Task, error) {
+	now := nowMS()
+	t := Task{ID: newID("task"), Title: title, State: TaskTriaged, NeedsReply: needsReply, CreatedAt: now, UpdatedAt: now}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks(id,title,state,needs_reply,created_at,updated_at) VALUES(?,?,?,?,?,?)`,
+		t.ID, t.Title, t.State, t.NeedsReply, now, now); err != nil {
+		return t, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO task_sources(task_id,event_id) VALUES(?,?)`, t.ID, ev.ID); err != nil {
+		return t, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE events SET state=?, reason=?, task_id=? WHERE id=?`, EventTask, reason, t.ID, ev.ID); err != nil {
+		return t, err
+	}
+	if err := enqueue(ctx, tx, JobWork, t.ID, now); err != nil {
+		return t, err
+	}
+	return t, logActivity(ctx, tx, "task_created", t.ID, activityText+"："+title, now)
+}
+
+// CreateTaskFromEvent turns an untriaged event into a task and queues the work job.
+// If the event was already triaged it does nothing and returns created=false.
+func (s *Store) CreateTaskFromEvent(ctx context.Context, eventID, title string, needsReply bool, reason string) (t Task, created bool, err error) {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		ev, err := getEvent(ctx, tx, eventID)
+		if err != nil {
+			return err
+		}
+		if ev.State != EventReceived {
+			return nil
+		}
+		t, err = createTask(ctx, tx, ev, title, needsReply, reason, "タスク化")
+		created = err == nil
+		return err
+	})
+	return t, created, err
+}
+
+// PromoteEvent is the human override: an event the secretary did not turn into a task becomes one.
+func (s *Store) PromoteEvent(ctx context.Context, eventID string) (t Task, err error) {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		ev, err := getEvent(ctx, tx, eventID)
+		if err != nil {
+			return err
+		}
+		if ev.State != EventNoTask && ev.State != EventError {
+			return ErrBadState
+		}
+		title := []rune(ev.Body)
+		if len(title) > 40 {
+			title = append(title[:40], '…')
+		}
+		t, err = createTask(ctx, tx, ev, string(title), true, "人間がタスク化を指示（秘書の判定："+ev.Reason+"）", "人間の指示でタスク化")
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO traces(kind,event_id,task_id,output,at) VALUES('human_override',?,?,?,?)`,
+			ev.ID, t.ID, "秘書の判定「タスク化しない」を人間が上書きした。元の理由："+ev.Reason, nowMS())
+		return err
+	})
+	return t, err
+}
+
+func (s *Store) ListEvents(ctx context.Context, limit int) ([]Event, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+eventCols+` FROM events ORDER BY received_at DESC, id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Event{}
+	for rows.Next() {
+		e, err := scanEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ---- tasks ----
+
+const taskCols = `id,title,state,needs_reply,research,draft,question,last_error,created_at,updated_at`
+
+func scanTask(row interface{ Scan(...any) error }) (Task, error) {
+	var t Task
+	err := row.Scan(&t.ID, &t.Title, &t.State, &t.NeedsReply, &t.Research, &t.Draft, &t.Question, &t.LastError, &t.CreatedAt, &t.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, ErrNotFound
+	}
+	return t, err
+}
+
+func getTask(ctx context.Context, q querier, id string) (Task, error) {
+	return scanTask(q.QueryRowContext(ctx, `SELECT `+taskCols+` FROM tasks WHERE id=?`, id))
+}
+
+func (s *Store) GetTask(ctx context.Context, id string) (Task, error) { return getTask(ctx, s.db, id) }
+
+// transition moves a task to a new state if the transition table allows it.
+func transition(ctx context.Context, tx *sql.Tx, id, to string) (Task, error) {
+	t, err := getTask(ctx, tx, id)
+	if err != nil {
+		return t, err
+	}
+	ok := false
+	for _, s := range allowedTransitions[t.State] {
+		if s == to {
+			ok = true
+		}
+	}
+	if !ok {
+		return t, fmt.Errorf("%w: %s -> %s", ErrBadState, t.State, to)
+	}
+	now := nowMS()
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state=?, updated_at=? WHERE id=?`, to, now, id); err != nil {
+		return t, err
+	}
+	t.State, t.UpdatedAt = to, now
+	return t, nil
+}
+
+// StartTask marks a task as running. It is allowed from running too, so a retried job can continue.
+func (s *Store) StartTask(ctx context.Context, id string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		_, err := transition(ctx, tx, id, TaskRunning)
+		return err
+	})
+}
+
+// SaveWorkResult stores the secretary's output and hands the task to the human:
+// waiting_human when there is a question, awaiting_approval otherwise.
+func (s *Store) SaveWorkResult(ctx context.Context, id, research, draft, question string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		to := TaskAwaitingApproval
+		if question != "" {
+			to = TaskWaitingHuman
+		}
+		if _, err := transition(ctx, tx, id, to); err != nil {
+			return err
+		}
+		now := nowMS()
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET research=?, draft=?, question=?, last_error='' WHERE id=?`, research, draft, question, id); err != nil {
+			return err
+		}
+		text := "確認待ちになりました"
+		if question != "" {
+			text = "秘書から質問があります"
+			if _, err := tx.ExecContext(ctx, `INSERT INTO task_messages(task_id,who,text,at) VALUES(?,?,?,?)`, id, "secretary", question, now); err != nil {
+				return err
+			}
+		}
+		return logActivity(ctx, tx, "task_"+to, id, text, now)
+	})
+}
+
+// MarkTaskFailed records a permanent work failure. The human can re-queue it with ReplyToTask.
+func (s *Store) MarkTaskFailed(ctx context.Context, id, msg string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := transition(ctx, tx, id, TaskFailed); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET last_error=? WHERE id=?`, msg, id); err != nil {
+			return err
+		}
+		return logActivity(ctx, tx, "task_failed", id, "実行に失敗しました", nowMS())
+	})
+}
+
+// ReplyToTask records a human answer or revision request and queues the work again.
+func (s *Store) ReplyToTask(ctx context.Context, id, text string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := transition(ctx, tx, id, TaskTriaged); err != nil {
+			return err
+		}
+		now := nowMS()
+		if text != "" {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO task_messages(task_id,who,text,at) VALUES(?,?,?,?)`, id, "human", text, now); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET question='' WHERE id=?`, id); err != nil {
+			return err
+		}
+		if err := enqueue(ctx, tx, JobWork, id, now); err != nil {
+			return err
+		}
+		return logActivity(ctx, tx, "task_requeued", id, "人間の指示で再実行", now)
+	})
+}
+
+// ApproveTask completes a task with the draft as the human finally edited it. Nothing is sent anywhere.
+func (s *Store) ApproveTask(ctx context.Context, id, draft string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := transition(ctx, tx, id, TaskDone); err != nil {
+			return err
+		}
+		now := nowMS()
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET draft=? WHERE id=?`, draft, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO approvals(task_id,draft,at) VALUES(?,?,?)`, id, draft, now); err != nil {
+			return err
+		}
+		return logActivity(ctx, tx, "task_approved", id, "人間が承認しました", now)
+	})
+}
+
+func (s *Store) ListTasks(ctx context.Context) ([]Task, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+taskCols+` FROM tasks ORDER BY created_at DESC, id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Task{}
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetTaskDetail(ctx context.Context, id string) (TaskDetail, error) {
+	d := TaskDetail{Sources: []Event{}, Messages: []Message{}, Traces: []Trace{}}
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		if d.Task, err = getTask(ctx, tx, id); err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT e.id,e.channel,e.sender,e.body,e.state,e.reason,e.task_id,e.received_at
+			FROM events e JOIN task_sources ts ON ts.event_id=e.id WHERE ts.task_id=? ORDER BY e.received_at`, id)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			e, err := scanEvent(rows)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			d.Sources = append(d.Sources, e)
+		}
+		rows.Close()
+
+		rows, err = tx.QueryContext(ctx, `SELECT who,text,at FROM task_messages WHERE task_id=? ORDER BY id`, id)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var m Message
+			if err := rows.Scan(&m.Who, &m.Text, &m.At); err != nil {
+				rows.Close()
+				return err
+			}
+			d.Messages = append(d.Messages, m)
+		}
+		rows.Close()
+
+		rows, err = tx.QueryContext(ctx, `SELECT id,kind,event_id,task_id,model,input,output,error,cost_usd,duration_ms,at FROM traces
+			WHERE task_id=?1 OR event_id IN (SELECT event_id FROM task_sources WHERE task_id=?1) ORDER BY id`, id)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var t Trace
+			if err := rows.Scan(&t.ID, &t.Kind, &t.EventID, &t.TaskID, &t.Model, &t.Input, &t.Output, &t.Error, &t.CostUSD, &t.DurationMS, &t.At); err != nil {
+				return err
+			}
+			d.Traces = append(d.Traces, t)
+		}
+		return rows.Err()
+	})
+	return d, err
+}
+
+// ---- traces and activity ----
+
+func (s *Store) AddTrace(ctx context.Context, t Trace) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO traces(kind,event_id,task_id,model,input,output,error,cost_usd,duration_ms,at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		t.Kind, t.EventID, t.TaskID, t.Model, t.Input, t.Output, t.Error, t.CostUSD, t.DurationMS, nowMS())
+	return err
+}
+
+func (s *Store) ListActivity(ctx context.Context, limit int) ([]Activity, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT at,type,ref,text FROM activity ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Activity{}
+	for rows.Next() {
+		var a Activity
+		if err := rows.Scan(&a.At, &a.Type, &a.Ref, &a.Text); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ---- jobs ----
+
+// ClaimJob leases the oldest runnable job: a queued one that is due, or a running one whose lease expired
+// (its worker died). Returns nil when there is nothing to do.
+func (s *Store) ClaimJob(ctx context.Context, now time.Time, lease time.Duration) (*Job, error) {
+	n := now.UnixMilli()
+	var j Job
+	err := s.db.QueryRowContext(ctx, `UPDATE jobs SET state='running', attempts=attempts+1, lease_until=?1
+		WHERE id=(SELECT id FROM jobs WHERE (state='queued' AND run_after<=?2) OR (state='running' AND lease_until<?2) ORDER BY id LIMIT 1)
+		RETURNING id,kind,ref,attempts,max_attempts`, n+lease.Milliseconds(), n).Scan(&j.ID, &j.Kind, &j.Ref, &j.Attempts, &j.MaxAttempts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &j, nil
+}
+
+func (s *Store) CompleteJob(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE jobs SET state='done', last_error='' WHERE id=?`, id)
+	return err
+}
+
+// FailJob re-queues the job with backoff, or marks it failed once attempts are used up (final=true).
+func (s *Store) FailJob(ctx context.Context, id int64, msg string, now time.Time) (final bool, err error) {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		var attempts, max int
+		if err := tx.QueryRowContext(ctx, `SELECT attempts,max_attempts FROM jobs WHERE id=?`, id).Scan(&attempts, &max); err != nil {
+			return err
+		}
+		if attempts >= max {
+			final = true
+			_, err := tx.ExecContext(ctx, `UPDATE jobs SET state='failed', last_error=? WHERE id=?`, msg, id)
+			return err
+		}
+		backoff := time.Duration(1<<attempts) * 2 * time.Second
+		_, err := tx.ExecContext(ctx, `UPDATE jobs SET state='queued', last_error=?, run_after=? WHERE id=?`, msg, now.Add(backoff).UnixMilli(), id)
+		return err
+	})
+	return final, err
+}
+
+// ReleaseJob returns a claimed job to the queue without counting the attempt (used on shutdown).
+func (s *Store) ReleaseJob(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE jobs SET state='queued', attempts=MAX(attempts-1,0), lease_until=0 WHERE id=?`, id)
+	return err
+}
