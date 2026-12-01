@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"kanbo/internal/llm"
 	"kanbo/internal/store"
 )
 
@@ -51,9 +52,13 @@ func (h *Hub) subscribe() (chan struct{}, func()) {
 
 type Server struct {
 	Store *store.Store
-	Hub   *Hub
-	Wake  func()
-	UI    fs.FS
+	// Agents routes to the installed agent CLIs; DefaultTriage/DefaultWork apply until the user saves a setting.
+	Agents        *llm.Registry
+	DefaultTriage string
+	DefaultWork   string
+	Hub           *Hub
+	Wake          func()
+	UI            fs.FS
 	// Port the server listens on; used to reject requests addressed to any other host.
 	Port string
 }
@@ -66,6 +71,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}", s.task)
 	mux.HandleFunc("POST /api/tasks/{id}/reply", s.reply)
 	mux.HandleFunc("POST /api/tasks/{id}/approve", s.approve)
+	mux.HandleFunc("GET /api/agents", s.agents)
+	mux.HandleFunc("PUT /api/settings", s.saveSettings)
 	mux.HandleFunc("GET /api/stream", s.stream)
 	mux.Handle("GET /", http.FileServerFS(s.UI))
 	return s.guard(mux)
@@ -164,6 +171,7 @@ func (s *Server) addEvent(w http.ResponseWriter, r *http.Request) {
 		Channel string `json:"channel"`
 		From    string `json:"from"`
 		Text    string `json:"text"`
+		Agent   string `json:"agent"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -179,7 +187,13 @@ func (s *Server) addEvent(w http.ResponseWriter, r *http.Request) {
 	if in.From == "" {
 		in.From = "自分"
 	}
-	ev, dup, err := s.Store.AddEvent(r.Context(), in.ID, in.Channel, in.From, in.Text)
+	if in.Agent != "" {
+		if err := s.Agents.Validate(in.Agent); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	ev, dup, err := s.Store.AddEvent(r.Context(), in.ID, in.Channel, in.From, in.Text, in.Agent)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -214,11 +228,19 @@ func (s *Server) task(w http.ResponseWriter, r *http.Request) {
 func (s *Server) reply(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Text string `json:"text"`
+		// Agent, when present, changes who handles the task from now on ("" = back to the default).
+		Agent *string `json:"agent"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if err := s.Store.ReplyToTask(r.Context(), r.PathValue("id"), strings.TrimSpace(in.Text)); err != nil {
+	if in.Agent != nil && *in.Agent != "" {
+		if err := s.Agents.Validate(*in.Agent); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	if err := s.Store.ReplyToTask(r.Context(), r.PathValue("id"), strings.TrimSpace(in.Text), in.Agent); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -266,4 +288,72 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		}
 		fl.Flush()
 	}
+}
+
+// Choice is one selectable agent spec offered by the UI. Other "provider:model" specs are accepted by the API too.
+type Choice struct {
+	Spec  string `json:"spec"`
+	Label string `json:"label"`
+}
+
+var choices = []Choice{
+	{"claude:haiku", "Claude Haiku"},
+	{"claude:sonnet", "Claude Sonnet"},
+	{"claude:opus", "Claude Opus"},
+	{"codex", "Codex（既定モデル）"},
+}
+
+func (s *Server) effectiveSettings(r *http.Request) (map[string]string, error) {
+	out := map[string]string{store.SettingTriageAgent: s.DefaultTriage, store.SettingWorkAgent: s.DefaultWork}
+	for key := range out {
+		v, err := s.Store.GetSetting(r.Context(), key)
+		if err != nil {
+			return nil, err
+		}
+		if v != "" {
+			out[key] = v
+		}
+	}
+	return out, nil
+}
+
+// agents reports which agent CLIs are installed and logged in, plus the current default agents.
+// It runs each CLI's status command, so the UI calls it on load and on demand, not on every refresh.
+func (s *Server) agents(w http.ResponseWriter, r *http.Request) {
+	settings, err := s.effectiveSettings(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"agents": s.Agents.Status(r.Context()), "choices": choices, "settings": settings})
+}
+
+func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
+	var in map[string]string
+	if !readJSON(w, r, &in) {
+		return
+	}
+	for key, spec := range in {
+		if key != store.SettingTriageAgent && key != store.SettingWorkAgent {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown setting " + key})
+			return
+		}
+		if err := s.Agents.Validate(spec); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	for key, spec := range in {
+		if err := s.Store.SetSetting(r.Context(), key, strings.TrimSpace(spec)); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	settings, err := s.effectiveSettings(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.Hub.Notify()
+	writeJSON(w, http.StatusOK, map[string]any{"settings": settings})
 }

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"kanbo/internal/llm"
 	"kanbo/internal/store"
 )
 
@@ -19,7 +21,11 @@ func newTestServer(t *testing.T) (*store.Store, http.Handler) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	s := &Server{Store: st, Hub: NewHub(), Wake: func() {}, UI: fstest.MapFS{"index.html": {Data: []byte("ui")}}, Port: "8787"}
+	reg := &llm.Registry{}
+	reg.Add("claude", "Claude", "claude auth login", fakeBackend{loggedIn: true})
+	reg.Add("codex", "Codex", "codex login", nil) // not installed
+	s := &Server{Store: st, Hub: NewHub(), Wake: func() {}, UI: fstest.MapFS{"index.html": {Data: []byte("ui")}}, Port: "8787",
+		Agents: reg, DefaultTriage: "claude:haiku", DefaultWork: "claude:sonnet"}
 	return st, s.Handler()
 }
 
@@ -74,7 +80,7 @@ func TestAddEventAndGuards(t *testing.T) {
 func TestTaskEndpointsReportStateErrors(t *testing.T) {
 	st, h := newTestServer(t)
 	ctx := context.Background()
-	ev, _, _ := st.AddEvent(ctx, "", "手動", "自分", "調べる")
+	ev, _, _ := st.AddEvent(ctx, "", "手動", "自分", "調べる", "")
 	task, _, err := st.CreateTaskFromEvent(ctx, ev.ID, "調べる", false, "依頼")
 	if err != nil {
 		t.Fatal(err)
@@ -94,5 +100,63 @@ func TestTaskEndpointsReportStateErrors(t *testing.T) {
 	}
 	if got := do(h, "GET", "/", "", nil); got.Code != http.StatusOK || got.Body.String() != "ui" {
 		t.Errorf("ui not served: %d %q", got.Code, got.Body.String())
+	}
+}
+
+type fakeBackend struct{ loggedIn bool }
+
+func (fakeBackend) Structured(context.Context, llm.Request) (llm.Response, error) {
+	return llm.Response{}, nil
+}
+func (f fakeBackend) Status(context.Context) (bool, string) { return f.loggedIn, "test" }
+
+func TestAgentsAndSettings(t *testing.T) {
+	st, h := newTestServer(t)
+	ctx := context.Background()
+
+	var got struct {
+		Agents   []llm.Status
+		Settings map[string]string
+	}
+	w := do(h, "GET", "/api/agents", "", nil)
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("agents: %d %v", w.Code, err)
+	}
+	if len(got.Agents) != 2 || !got.Agents[0].Installed || !got.Agents[0].LoggedIn || got.Agents[1].Installed {
+		t.Fatalf("unexpected agent status: %+v", got.Agents)
+	}
+	if got.Settings["triage_agent"] != "claude:haiku" || got.Settings["work_agent"] != "claude:sonnet" {
+		t.Fatalf("defaults not reported: %+v", got.Settings)
+	}
+
+	if c := do(h, "PUT", "/api/settings", `{"work_agent":"claude:opus"}`, jsonCT).Code; c != http.StatusOK {
+		t.Fatalf("save setting: %d", c)
+	}
+	if v, _ := st.GetSetting(ctx, "work_agent"); v != "claude:opus" {
+		t.Fatalf("setting not stored: %q", v)
+	}
+	for name, body := range map[string]string{
+		"agent that is not installed": `{"work_agent":"codex"}`,
+		"unknown agent":               `{"work_agent":"gemini"}`,
+		"unknown key":                 `{"port":"claude"}`,
+	} {
+		if c := do(h, "PUT", "/api/settings", body, jsonCT).Code; c != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", name, c)
+		}
+	}
+	if v, _ := st.GetSetting(ctx, "work_agent"); v != "claude:opus" {
+		t.Fatalf("rejected request changed the setting: %q", v)
+	}
+
+	// Per-message choice: accepted when installed, rejected otherwise, and carried onto the task.
+	if c := do(h, "POST", "/api/events", `{"text":"x","agent":"codex"}`, jsonCT).Code; c != http.StatusBadRequest {
+		t.Errorf("event with an agent that is not installed: %d, want 400", c)
+	}
+	if c := do(h, "POST", "/api/events", `{"id":"e1","text":"x","agent":"claude:opus"}`, jsonCT).Code; c != http.StatusCreated {
+		t.Fatalf("event with agent: %d", c)
+	}
+	task, _, err := st.CreateTaskFromEvent(ctx, "e1", "x", false, "r")
+	if err != nil || task.Agent != "claude:opus" {
+		t.Fatalf("agent not carried to the task: %+v %v", task, err)
 	}
 }

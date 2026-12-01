@@ -6,7 +6,7 @@
 
 ## 起動
 
-Go と Claude CLI（`claude` に PATH が通っていること）が必要です。
+Go と、Claude CLI か Codex CLI の少なくとも一方（PATH が通っていること）が必要です。
 
 ```powershell
 go build -o bin\kanbo.exe .\cmd\kanbo
@@ -19,8 +19,17 @@ go build -o bin\kanbo.exe .\cmd\kanbo
 |---|---|---|
 | `-port` | `8787` | 待ち受けポート（ループバックのみ） |
 | `-db` | `data\kanbo.db` | SQLite のファイル |
-| `-triage-model` | `haiku` | 受信の分類に使うモデル |
-| `-work-model` | `sonnet` | 調査と返信案に使うモデル |
+| `-triage-agent` | `claude:haiku` | 受信の分類に使うエージェントの初期値 |
+| `-work-agent` | `claude:sonnet` | 調査と返信案に使うエージェントの初期値 |
+
+## エージェント
+
+秘書の頭脳として、Claude CLI と Codex CLI を切り替えて使えます。指定は `claude:sonnet` のような「種類:モデル」、または `codex` のような種類だけ（CLI の既定モデル）です。
+
+- 既定のエージェントは、画面の「エージェント設定」で用途ごとに選びます。
+- メッセージを渡すとき、またはやり直すときに、そのタスクだけ別のエージェントを指定できます。
+- Kanbo はログイン情報を保存しません。各 CLI に、Kanbo を動かすのと同じ Windows ユーザーでログインしておきます（`claude auth login`、`codex login`）。
+- ログイン状態は「エージェント設定」に表示されます。
 
 ## テスト
 
@@ -37,7 +46,7 @@ go test ./...
 | `cmd/kanbo` | エントリポイント。サーバーとワーカーを1プロセスで起動 |
 | `internal/store` | SQLite。イベント、タスク、ジョブ、判断の記録、状態遷移の検証 |
 | `internal/engine` | Secretary Engine。ジョブを取り出して分類・調査を実行。プロンプトは `prompts/` |
-| `internal/llm` | Provider。現在は Claude CLI のヘッドレス実行のみ |
+| `internal/llm` | Provider。Claude CLI と Codex CLI の非対話実行、指定による振り分け |
 | `internal/server` | HTTP API、変更通知（SSE） |
 | `web/static` | 固定3ペインのUI（バイナリに埋め込み） |
 

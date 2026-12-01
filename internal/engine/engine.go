@@ -27,8 +27,9 @@ const triageSchema = `{"type":"object","properties":{"decision":{"type":"string"
 const workSchema = `{"type":"object","properties":{"research":{"type":"string"},"draft_reply":{"type":"string"},"question":{"type":"string"}},"required":["research","draft_reply","question"],"additionalProperties":false}`
 
 type Engine struct {
-	Store       *store.Store
-	LLM         llm.Provider
+	Store *store.Store
+	LLM   llm.Provider
+	// Default agent specs ("provider" or "provider:model"), used until the user saves a setting.
 	TriageModel string
 	WorkModel   string
 	CallTimeout time.Duration
@@ -125,6 +126,15 @@ func (e *Engine) ProcessOne(ctx context.Context) (bool, error) {
 	return true, err
 }
 
+// agent returns the agent spec saved in settings, or the startup default when none is saved.
+func (e *Engine) agent(ctx context.Context, key, fallback string) string {
+	v, err := e.Store.GetSetting(ctx, key)
+	if err != nil || v == "" {
+		return fallback
+	}
+	return v
+}
+
 // call invokes the model and always records a decision trace, including failures.
 func (e *Engine) call(ctx context.Context, kind, eventID, taskID, model, system, schema string, input any, out any) error {
 	in, err := json.Marshal(input)
@@ -171,7 +181,7 @@ func (e *Engine) triage(ctx context.Context, eventID string) error {
 		Title      string `json:"title"`
 		Reason     string `json:"reason"`
 	}
-	if err := e.call(ctx, "triage", ev.ID, "", e.TriageModel, triagePrompt, triageSchema,
+	if err := e.call(ctx, "triage", ev.ID, "", e.agent(ctx, store.SettingTriageAgent, e.TriageModel), triagePrompt, triageSchema,
 		sourceInput{ev.Channel, ev.Sender, ev.Body}, &out); err != nil {
 		return err
 	}
@@ -228,7 +238,12 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 		DraftReply string `json:"draft_reply"`
 		Question   string `json:"question"`
 	}
-	if err := e.call(ctx, "work", "", taskID, e.WorkModel, workPrompt, workSchema, in, &out); err != nil {
+	// The human's choice for this task wins over the default work agent.
+	agent := d.Task.Agent
+	if agent == "" {
+		agent = e.agent(ctx, store.SettingWorkAgent, e.WorkModel)
+	}
+	if err := e.call(ctx, "work", "", taskID, agent, workPrompt, workSchema, in, &out); err != nil {
 		return err
 	}
 	return e.Store.SaveWorkResult(ctx, taskID, strings.TrimSpace(out.Research), strings.TrimSpace(out.DraftReply), strings.TrimSpace(out.Question))

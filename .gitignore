@@ -8,6 +8,8 @@
 /spike/01-claude-headless/resume.json
 /spike/01-claude-headless/work/
 /spike/02-triage/results.jsonl
+/spike/03-codex/out.json
+/spike/03-codex/events.jsonl
 
 # real messages used for triage evaluation: private, never commit
 /spike/02-triage/messages.jsonl

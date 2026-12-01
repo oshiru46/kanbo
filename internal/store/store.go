@@ -125,7 +125,32 @@ CREATE TABLE IF NOT EXISTS activity (
   ref TEXT NOT NULL,
   text TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 `
+
+// Columns added after the first release. CREATE TABLE IF NOT EXISTS does not alter existing tables.
+var addedColumns = []struct{ table, column, ddl string }{
+	{"events", "agent", "TEXT NOT NULL DEFAULT ''"},
+	{"tasks", "agent", "TEXT NOT NULL DEFAULT ''"},
+}
+
+func migrate(db *sql.DB) error {
+	for _, c := range addedColumns {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name=?`, c.table, c.column).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			if _, err := db.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.column + ` ` + c.ddl); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
 type Event struct {
 	ID         string `json:"id"`
@@ -136,6 +161,8 @@ type Event struct {
 	Reason     string `json:"reason"`
 	TaskID     string `json:"task_id"`
 	ReceivedAt int64  `json:"received_at"`
+	// Agent is the human's choice of agent ("provider" or "provider:model") for the resulting task; empty = default.
+	Agent string `json:"agent"`
 }
 
 type Task struct {
@@ -147,8 +174,10 @@ type Task struct {
 	Draft      string `json:"draft"`
 	Question   string `json:"question"`
 	LastError  string `json:"last_error"`
-	CreatedAt  int64  `json:"created_at"`
-	UpdatedAt  int64  `json:"updated_at"`
+	// Agent overrides the default work agent for this task; empty = default.
+	Agent     string `json:"agent"`
+	CreatedAt int64  `json:"created_at"`
+	UpdatedAt int64  `json:"updated_at"`
 }
 
 type Message struct {
@@ -212,6 +241,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate schema: %w", err)
+	}
 	return &Store{db: db}, nil
 }
 
@@ -249,11 +282,11 @@ func logActivity(ctx context.Context, q querier, typ, ref, text string, now int6
 
 // ---- events ----
 
-const eventCols = `id,channel,sender,body,state,reason,task_id,received_at`
+const eventCols = `id,channel,sender,body,state,reason,task_id,received_at,agent`
 
 func scanEvent(row interface{ Scan(...any) error }) (Event, error) {
 	var e Event
-	err := row.Scan(&e.ID, &e.Channel, &e.Sender, &e.Body, &e.State, &e.Reason, &e.TaskID, &e.ReceivedAt)
+	err := row.Scan(&e.ID, &e.Channel, &e.Sender, &e.Body, &e.State, &e.Reason, &e.TaskID, &e.ReceivedAt, &e.Agent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, ErrNotFound
 	}
@@ -270,14 +303,14 @@ func (s *Store) GetEvent(ctx context.Context, id string) (Event, error) {
 
 // AddEvent stores an incoming message and queues its triage in one transaction.
 // A repeated id is not processed again; the existing event is returned with dup=true.
-func (s *Store) AddEvent(ctx context.Context, id, channel, sender, body string) (ev Event, dup bool, err error) {
+func (s *Store) AddEvent(ctx context.Context, id, channel, sender, body, agent string) (ev Event, dup bool, err error) {
 	if id == "" {
 		id = newID("ev")
 	}
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		now := nowMS()
-		res, err := tx.ExecContext(ctx, `INSERT INTO events(id,channel,sender,body,state,received_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
-			id, channel, sender, body, EventReceived, now)
+		res, err := tx.ExecContext(ctx, `INSERT INTO events(id,channel,sender,body,state,received_at,agent) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
+			id, channel, sender, body, EventReceived, now, agent)
 		if err != nil {
 			return err
 		}
@@ -320,9 +353,9 @@ func (s *Store) MarkEventError(ctx context.Context, eventID, msg string) error {
 
 func createTask(ctx context.Context, tx *sql.Tx, ev Event, title string, needsReply bool, reason, activityText string) (Task, error) {
 	now := nowMS()
-	t := Task{ID: newID("task"), Title: title, State: TaskTriaged, NeedsReply: needsReply, CreatedAt: now, UpdatedAt: now}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks(id,title,state,needs_reply,created_at,updated_at) VALUES(?,?,?,?,?,?)`,
-		t.ID, t.Title, t.State, t.NeedsReply, now, now); err != nil {
+	t := Task{ID: newID("task"), Title: title, State: TaskTriaged, NeedsReply: needsReply, CreatedAt: now, UpdatedAt: now, Agent: ev.Agent}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks(id,title,state,needs_reply,created_at,updated_at,agent) VALUES(?,?,?,?,?,?,?)`,
+		t.ID, t.Title, t.State, t.NeedsReply, now, now, t.Agent); err != nil {
 		return t, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO task_sources(task_id,event_id) VALUES(?,?)`, t.ID, ev.ID); err != nil {
@@ -399,11 +432,11 @@ func (s *Store) ListEvents(ctx context.Context, limit int) ([]Event, error) {
 
 // ---- tasks ----
 
-const taskCols = `id,title,state,needs_reply,research,draft,question,last_error,created_at,updated_at`
+const taskCols = `id,title,state,needs_reply,research,draft,question,last_error,created_at,updated_at,agent`
 
 func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
-	err := row.Scan(&t.ID, &t.Title, &t.State, &t.NeedsReply, &t.Research, &t.Draft, &t.Question, &t.LastError, &t.CreatedAt, &t.UpdatedAt)
+	err := row.Scan(&t.ID, &t.Title, &t.State, &t.NeedsReply, &t.Research, &t.Draft, &t.Question, &t.LastError, &t.CreatedAt, &t.UpdatedAt, &t.Agent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}
@@ -487,7 +520,8 @@ func (s *Store) MarkTaskFailed(ctx context.Context, id, msg string) error {
 }
 
 // ReplyToTask records a human answer or revision request and queues the work again.
-func (s *Store) ReplyToTask(ctx context.Context, id, text string) error {
+// A non-nil agent changes which agent handles the task from now on (empty string = back to the default).
+func (s *Store) ReplyToTask(ctx context.Context, id, text string, agent *string) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := transition(ctx, tx, id, TaskTriaged); err != nil {
 			return err
@@ -500,6 +534,11 @@ func (s *Store) ReplyToTask(ctx context.Context, id, text string) error {
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET question='' WHERE id=?`, id); err != nil {
 			return err
+		}
+		if agent != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET agent=? WHERE id=?`, *agent, id); err != nil {
+				return err
+			}
 		}
 		if err := enqueue(ctx, tx, JobWork, id, now); err != nil {
 			return err
@@ -549,7 +588,7 @@ func (s *Store) GetTaskDetail(ctx context.Context, id string) (TaskDetail, error
 		if d.Task, err = getTask(ctx, tx, id); err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT e.id,e.channel,e.sender,e.body,e.state,e.reason,e.task_id,e.received_at
+		rows, err := tx.QueryContext(ctx, `SELECT e.id,e.channel,e.sender,e.body,e.state,e.reason,e.task_id,e.received_at,e.agent
 			FROM events e JOIN task_sources ts ON ts.event_id=e.id WHERE ts.task_id=? ORDER BY e.received_at`, id)
 		if err != nil {
 			return err
@@ -594,6 +633,29 @@ func (s *Store) GetTaskDetail(ctx context.Context, id string) (TaskDetail, error
 		return rows.Err()
 	})
 	return d, err
+}
+
+// ---- settings ----
+
+// Setting keys for the default agents ("provider" or "provider:model").
+const (
+	SettingTriageAgent = "triage_agent"
+	SettingWorkAgent   = "work_agent"
+)
+
+// GetSetting returns the stored value, or "" when the key has never been set.
+func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return v, err
+}
+
+func (s *Store) SetSetting(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
 }
 
 // ---- traces and activity ----

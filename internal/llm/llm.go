@@ -90,6 +90,27 @@ func (c *ClaudeCLI) Structured(ctx context.Context, req Request) (Response, erro
 	return resp, nil
 }
 
+// Status runs `claude auth status` and reads only the login flag and plan, never the account identity.
+func (c *ClaudeCLI) Status(ctx context.Context) (bool, string) {
+	out, err := exec.CommandContext(ctx, c.Bin, "auth", "status").Output()
+	if err != nil {
+		return false, ""
+	}
+	var st struct {
+		LoggedIn         bool   `json:"loggedIn"`
+		AuthMethod       string `json:"authMethod"`
+		SubscriptionType string `json:"subscriptionType"`
+	}
+	if json.Unmarshal(out, &st) != nil {
+		return false, ""
+	}
+	detail := st.AuthMethod
+	if st.SubscriptionType != "" {
+		detail += " (" + st.SubscriptionType + ")"
+	}
+	return st.LoggedIn, detail
+}
+
 func firstLine(s string) string {
 	s = strings.TrimSpace(s)
 	if i := strings.IndexByte(s, '\n'); i >= 0 {

@@ -23,17 +23,35 @@ import (
 func main() {
 	port := flag.String("port", "8787", "port to listen on (loopback only)")
 	dbPath := flag.String("db", filepath.Join("data", "kanbo.db"), "SQLite database file")
-	triageModel := flag.String("triage-model", "haiku", "model for triage")
-	workModel := flag.String("work-model", "sonnet", "model for research and drafting")
+	triageAgent := flag.String("triage-agent", "claude:haiku", `default agent for triage, as "provider" or "provider:model"`)
+	workAgent := flag.String("work-agent", "claude:sonnet", `default agent for research and drafting, as "provider" or "provider:model"`)
 	flag.Parse()
 
-	if err := run(*port, *dbPath, *triageModel, *workModel); err != nil {
+	if err := run(*port, *dbPath, *triageAgent, *workAgent); err != nil {
 		slog.Error("fatal", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(port, dbPath, triageModel, workModel string) error {
+// newRegistry registers every supported agent CLI. A CLI that is not installed is still listed,
+// so the settings screen can say so. Credentials stay with each CLI; Kanbo holds none.
+func newRegistry() *llm.Registry {
+	reg := &llm.Registry{}
+	var claude, codex llm.Backend
+	if c, err := llm.NewClaudeCLI(); err == nil {
+		claude = c
+		slog.Info("agent found", "agent", "claude", "bin", c.Bin)
+	}
+	if c, err := llm.NewCodexCLI(); err == nil {
+		codex = c
+		slog.Info("agent found", "agent", "codex", "bin", c.Bin)
+	}
+	reg.Add("claude", "Claude", "claude auth login", claude)
+	reg.Add("codex", "Codex", "codex login", codex)
+	return reg
+}
+
+func run(port, dbPath, triageAgent, workAgent string) error {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return err
 	}
@@ -43,16 +61,21 @@ func run(port, dbPath, triageModel, workModel string) error {
 	}
 	defer st.Close()
 
-	provider, err := llm.NewClaudeCLI()
-	if err != nil {
-		return err
+	reg := newRegistry()
+	if reg.Installed() == 0 {
+		return errors.New("no agent CLI found: install the Claude CLI or the Codex CLI and make sure it is on PATH")
+	}
+	for _, spec := range []string{triageAgent, workAgent} {
+		if err := reg.Validate(spec); err != nil {
+			slog.Warn("default agent is not usable; choose another one in the settings", "agent", spec, "err", err)
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
 	hub := server.NewHub()
-	eng := engine.New(st, provider, triageModel, workModel)
+	eng := engine.New(st, reg, triageAgent, workAgent)
 	eng.OnChange = hub.Notify
 	workerDone := make(chan struct{})
 	go func() {
@@ -66,10 +89,11 @@ func run(port, dbPath, triageModel, workModel string) error {
 		return err
 	}
 	srv := &http.Server{
-		Handler:           (&server.Server{Store: st, Hub: hub, Wake: eng.Wake, UI: web.FS(), Port: port}).Handler(),
+		Handler: (&server.Server{Store: st, Hub: hub, Wake: eng.Wake, UI: web.FS(), Port: port,
+			Agents: reg, DefaultTriage: triageAgent, DefaultWork: workAgent}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	slog.Info("kanbo started", "url", "http://127.0.0.1:"+port, "db", dbPath, "provider", provider.Bin)
+	slog.Info("kanbo started", "url", "http://127.0.0.1:"+port, "db", dbPath)
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()

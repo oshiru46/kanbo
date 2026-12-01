@@ -39,6 +39,12 @@ summary{cursor:pointer}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 ui-monospace,monospace;margin:8px 0 0;color:var(--muted)}
 .empty{color:var(--muted);padding:20px 0}
 #err{color:var(--bad)}
+.settings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;padding:14px 18px;border-bottom:1px solid var(--line);background:var(--panel)}
+.settings[hidden]{display:none}
+.field{display:flex;align-items:center;gap:8px;margin-bottom:8px}.field select{flex:1;min-width:0}
+.agent{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:1px 5px}
+@media(max-width:980px){.settings{grid-template-columns:1fr}}
 @media(max-width:980px){body{height:auto}.shell{grid-template-columns:1fr}.pane{border-right:0;border-bottom:1px solid var(--line);overflow:visible}}
 </style>
 </head>
@@ -48,8 +54,22 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 ui-monospace,monos
   <span class="muted">段階1 · 手動入力から承認まで</span>
   <div class="spacer"></div>
   <span id="err"></span>
+  <button id="settingsBtn" aria-expanded="false" aria-controls="settings">エージェント設定</button>
   <span class="pill" id="conn">接続中…</span>
 </header>
+<section id="settings" class="settings" hidden>
+  <div>
+    <h2>エージェントの状態</h2>
+    <div id="agentStatus"></div>
+    <button id="recheck">状態を再確認</button>
+  </div>
+  <div>
+    <h2>既定のエージェント</h2>
+    <label class="field">受信の分類 <select id="setTriage" data-setting="triage_agent"></select></label>
+    <label class="field">調査と返信案 <select id="setWork" data-setting="work_agent"></select></label>
+    <small>Kanbo はログイン情報を保存しません。各 CLI に、このPCのユーザーでログインしてある状態をそのまま使います。</small>
+  </div>
+</section>
 <div class="shell">
   <section class="pane">
     <h2>秘書に渡す</h2>
@@ -59,6 +79,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 ui-monospace,monos
         <input type="text" id="from" placeholder="送信者（空欄なら自分）" style="flex:1;width:auto" aria-label="送信者">
       </div>
       <textarea id="text" placeholder="依頼や、届いたメッセージを貼り付ける…" required aria-label="本文"></textarea>
+      <label class="field" style="margin:0">担当 <select id="agent" data-agent-select="default"></select></label>
       <button class="primary" type="submit">渡す</button>
     </form>
     <h2>受信</h2>
@@ -84,6 +105,35 @@ const TRACE_KIND = { triage: '受信の分類', work: '調査と返信案', huma
 const pill = ([label, cls]) => `<span class="pill ${cls}">${esc(label)}</span>`;
 
 let state = { events: [], tasks: [] };
+let meta = { agents: [], choices: [], settings: {} };   // agent CLIs, selectable specs, default agents
+
+const agentOf = spec => meta.agents.find(a => a.id === String(spec).split(':')[0]);
+const specLabel = spec => (meta.choices.find(c => c.spec === spec) || {}).label || spec;
+// Options for an agent <select>. `lead` are extra first entries such as "use the default".
+function agentOptions(lead, current) {
+  const opts = lead.map(([value, label]) => `<option value="${esc(value)}">${esc(label)}</option>`);
+  const specs = meta.choices.map(c => c.spec);
+  if (current && !specs.includes(current)) specs.push(current);   // a spec set through the API
+  for (const spec of specs) {
+    const a = agentOf(spec);
+    const note = !a || !a.installed ? '（未導入）' : !a.logged_in ? '（未ログイン）' : '';
+    opts.push(`<option value="${esc(spec)}" ${!a || !a.installed ? 'disabled' : ''} ${spec === current ? 'selected' : ''}>${esc(specLabel(spec) + note)}</option>`);
+  }
+  return opts.join('');
+}
+function renderMeta() {
+  $('#agentStatus').innerHTML = meta.agents.map(a => {
+    const st = !a.installed ? ['未導入', 'bad'] : a.logged_in ? ['ログイン済み', 'go'] : ['未ログイン', 'wait'];
+    const hint = a.installed && !a.logged_in ? `<small>ターミナルで <code>${esc(a.login_command)}</code> を実行してください。</small>` : '';
+    return `<div class="agent"><b>${esc(a.label)}</b>${pill(st)}<small>${esc(a.detail)}</small>${hint}</div>`;
+  }).join('');
+  $('#setTriage').innerHTML = agentOptions([], meta.settings.triage_agent);
+  $('#setWork').innerHTML = agentOptions([], meta.settings.work_agent);
+  const keep = $('#agent').value;
+  $('#agent').innerHTML = agentOptions([['', `既定（${specLabel(meta.settings.work_agent)}）`]], '');
+  $('#agent').value = keep;
+}
+async function loadMeta() { meta = await api('GET', '/api/agents'); renderMeta(); renderedKey = ''; }
 let selected = decodeURIComponent(location.hash.slice(1)) || null;   // selected task id, kept in the URL
 let renderedKey = '';     // what the detail pane currently shows; avoids clobbering text being typed
 
@@ -109,23 +159,35 @@ function renderLists() {
   const tasks = [...state.tasks].sort((a, b) => (order[a.state] - order[b.state]) || (b.created_at - a.created_at));
   $('#tasks').innerHTML = tasks.map(t => `
     <div class="item click ${t.id === selected ? 'selected' : ''}" data-open="${esc(t.id)}">
-      <div class="row">${pill(TASK_STATE[t.state] || [t.state, ''])}<div class="spacer"></div><small>${time(t.created_at)}</small></div>
+      <div class="row">${pill(TASK_STATE[t.state] || [t.state, ''])}${t.agent ? `<span class="pill">${esc(specLabel(t.agent))}</span>` : ''}<div class="spacer"></div><small>${time(t.created_at)}</small></div>
       <div>${esc(t.title)}</div>
     </div>`).join('') || '<div class="empty">タスクはありません。</div>';
 }
 
+// Agent picker shown next to the re-run buttons. "keep" sends no change; "" returns the task to the default.
+const KEEP = 'keep';
+function reagent(t) {
+  const current = t.agent ? specLabel(t.agent) : `既定（${specLabel(meta.settings.work_agent)}）`;
+  return `<label class="field" style="margin:0"><small>担当</small><select id="reagent">${agentOptions([[KEEP, `変えない：${current}`], ['', '既定に戻す']], null)}</select></label>`;
+}
+// Body for a re-run request: the text plus the agent change, if one was picked.
+function rerunBody(text) {
+  const sel = $('#reagent');
+  return sel && sel.value !== KEEP ? { text, agent: sel.value } : { text };
+}
+
 function renderDetail(d) {
   const t = d.task;
-  let h = `<div class="row"><h1>${esc(t.title)}</h1><div class="spacer"></div>${pill(TASK_STATE[t.state] || [t.state, ''])}</div>`;
+  let h = `<div class="row"><h1>${esc(t.title)}</h1><div class="spacer"></div>${t.agent ? `<span class="pill">${esc(specLabel(t.agent))}</span>` : ''}${pill(TASK_STATE[t.state] || [t.state, ''])}</div>`;
   h += `<h3>元のメッセージ</h3>` + d.sources.map(s => `<div class="notice"><small>${esc(s.channel)} · ${esc(s.from)} · ${time(s.received_at)}</small>\n${esc(s.text)}</div>`).join('');
 
   if (t.state === 'triaged' || t.state === 'running') h += `<div class="notice">秘書が作業しています。終わるとここに結果が表示されます。</div>`;
-  if (t.state === 'failed') h += `<div class="notice bad">実行に失敗しました：${esc(t.last_error)}</div><button data-retry>もう一度実行する</button>`;
+  if (t.state === 'failed') h += `<div class="notice bad">実行に失敗しました：${esc(t.last_error)}</div><div class="row"><button data-retry>もう一度実行する</button>${reagent(t)}</div>`;
   if (t.research) h += `<h3>秘書の調査結果</h3><div class="text">${esc(t.research)}</div>`;
 
   if (t.state === 'waiting_human') {
     h += `<h3>秘書からの質問</h3><div class="notice warn">${esc(t.question)}</div>
-      <textarea id="answer" placeholder="回答を書く…"></textarea><div class="row" style="margin-top:8px"><button class="primary" data-answer>回答して再開</button></div>`;
+      <textarea id="answer" placeholder="回答を書く…"></textarea><div class="row" style="margin-top:8px"><button class="primary" data-answer>回答して再開</button>${reagent(t)}</div>`;
   }
   if (t.state === 'awaiting_approval') {
     if (t.draft) {
@@ -135,7 +197,7 @@ function renderDetail(d) {
       h += `<div class="row" style="margin-top:12px"><button class="primary" data-approve>確認して完了</button></div>`;
     }
     h += `<h3>やり直しを指示</h3><textarea id="answer" placeholder="例：もっと短く。候補日は火曜と木曜で。"></textarea>
-      <div class="row" style="margin-top:8px"><button data-answer>指示してやり直す</button></div>`;
+      <div class="row" style="margin-top:8px"><button data-answer>指示してやり直す</button>${reagent(t)}</div>`;
   }
   if (t.state === 'done' && t.draft) h += `<h3>承認した返信案</h3><div class="notice text">${esc(t.draft)}</div>`;
 
@@ -172,21 +234,38 @@ document.addEventListener('click', e => {
   if (!selected) return;
   const base = '/api/tasks/' + encodeURIComponent(selected);
   if (e.target.closest('[data-approve]')) return act(() => api('POST', base + '/approve', { draft: $('#draft') ? $('#draft').value : '' }));
-  if (e.target.closest('[data-retry]')) return act(() => api('POST', base + '/reply', { text: '' }));
+  if (e.target.closest('[data-retry]')) return act(() => api('POST', base + '/reply', rerunBody('')));
   if (e.target.closest('[data-answer]')) {
     const text = $('#answer').value.trim();
     if (!text) { $('#answer').focus(); return; }
-    return act(() => api('POST', base + '/reply', { text }));
+    return act(() => api('POST', base + '/reply', rerunBody(text)));
   }
+});
+
+$('#settingsBtn').addEventListener('click', () => {
+  const panel = $('#settings');
+  panel.hidden = !panel.hidden;
+  $('#settingsBtn').setAttribute('aria-expanded', String(!panel.hidden));
+});
+$('#recheck').addEventListener('click', () => act(loadMeta));
+document.addEventListener('change', e => {
+  const key = e.target.dataset.setting;
+  if (key) act(async () => { await api('PUT', '/api/settings', { [key]: e.target.value }); await loadMeta(); });
 });
 
 $('#form').addEventListener('submit', e => {
   e.preventDefault();
   act(async () => {
-    await api('POST', '/api/events', { channel: $('#channel').value, from: $('#from').value.trim(), text: $('#text').value });
+    await api('POST', '/api/events', { channel: $('#channel').value, from: $('#from').value.trim(), text: $('#text').value, agent: $('#agent').value });
     $('#text').value = '';
   });
 });
+
+// Surface unexpected script failures instead of leaving a silently half-rendered page.
+window.addEventListener('error', e => showError(e.error || new Error(e.message)));
+window.addEventListener('unhandledrejection', e => showError(e.reason instanceof Error ? e.reason : new Error(String(e.reason))));
+
+loadMeta().then(() => refresh()).catch(showError);
 
 const es = new EventSource('/api/stream');
 es.addEventListener('changed', () => refresh().catch(showError));

@@ -81,7 +81,7 @@ func (h *harness) drain() int {
 
 func (h *harness) add(text string) store.Event {
 	h.t.Helper()
-	ev, _, err := h.st.AddEvent(context.Background(), "", "Teams", "田中", text)
+	ev, _, err := h.st.AddEvent(context.Background(), "", "Teams", "田中", text, "")
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestQuestionThenAnswerResumes(t *testing.T) {
 	if err := h.st.ApproveTask(ctx, task.ID, ""); !errors.Is(err, store.ErrBadState) {
 		t.Fatalf("cannot approve while a question is open, got %v", err)
 	}
-	if err := h.st.ReplyToTask(ctx, task.ID, "5万円です"); err != nil {
+	if err := h.st.ReplyToTask(ctx, task.ID, "5万円です", nil); err != nil {
 		t.Fatal(err)
 	}
 	h.drain()
@@ -243,7 +243,7 @@ func TestRetryWithBackoffThenFailAndRequeue(t *testing.T) {
 		t.Fatalf("a failed job must not run again, ran %d", n)
 	}
 
-	if err := h.st.ReplyToTask(ctx, task.ID, ""); err != nil {
+	if err := h.st.ReplyToTask(ctx, task.ID, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	h.drain()
@@ -282,11 +282,11 @@ func TestTriageFailureLeavesEventForHuman(t *testing.T) {
 func TestDuplicateEventIDIsProcessedOnce(t *testing.T) {
 	h := newHarness(t, triageTask("一度だけ"), workOut("ok", "", ""))
 	ctx := context.Background()
-	a, dupA, err := h.st.AddEvent(ctx, "teams-msg-1", "Teams", "田中", "お願いします")
+	a, dupA, err := h.st.AddEvent(ctx, "teams-msg-1", "Teams", "田中", "お願いします", "")
 	if err != nil || dupA {
 		t.Fatalf("first add: dup=%v err=%v", dupA, err)
 	}
-	b, dupB, err := h.st.AddEvent(ctx, "teams-msg-1", "Teams", "田中", "お願いします（再送）")
+	b, dupB, err := h.st.AddEvent(ctx, "teams-msg-1", "Teams", "田中", "お願いします（再送）", "")
 	if err != nil || !dupB || b.Body != a.Body {
 		t.Fatalf("second add must return the original: dup=%v err=%v body=%q", dupB, err, b.Body)
 	}
@@ -315,5 +315,55 @@ func TestExpiredLeaseIsReclaimed(t *testing.T) {
 	}
 	if task := h.onlyTask(); task.State != store.TaskAwaitingApproval {
 		t.Fatalf("unexpected task: %+v", task)
+	}
+}
+
+func TestAgentSelection(t *testing.T) {
+	h := newHarness(t,
+		triageTask("既定のまま"), workOut("a", "", ""),
+		triageTask("指定あり"), workOut("b", "", ""), workOut("c", "", ""), workOut("d", "", ""))
+	ctx := context.Background()
+
+	// Saved settings replace the startup defaults.
+	if err := h.st.SetSetting(ctx, store.SettingWorkAgent, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	h.add("一件目")
+	h.drain()
+	if got := h.llm.calls[1].Model; got != "codex" {
+		t.Fatalf("work should use the saved default, got %q", got)
+	}
+	if got := h.llm.calls[0].Model; got != "triage-model" {
+		t.Fatalf("triage should keep its own default, got %q", got)
+	}
+
+	// The agent chosen for one message wins over the default for that task only.
+	if _, _, err := h.st.AddEvent(ctx, "", "手動", "自分", "二件目", "claude:opus"); err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	if got := h.llm.calls[3].Model; got != "claude:opus" {
+		t.Fatalf("work should use the task's agent, got %q", got)
+	}
+
+	// Re-running with another agent switches it; an empty choice returns to the default.
+	ts, _ := h.st.ListTasks(ctx)
+	var id string
+	for _, task := range ts {
+		if task.Agent == "claude:opus" {
+			id = task.ID
+		}
+	}
+	other, none := "claude:haiku", ""
+	if err := h.st.ReplyToTask(ctx, id, "やり直し", &other); err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	if err := h.st.ReplyToTask(ctx, id, "もう一度", &none); err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	if a, b := h.llm.calls[4].Model, h.llm.calls[5].Model; a != "claude:haiku" || b != "codex" {
+		t.Fatalf("re-run agents: got %q then %q", a, b)
 	}
 }
