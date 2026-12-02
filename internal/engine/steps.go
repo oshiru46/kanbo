@@ -345,7 +345,8 @@ func (e *Engine) step(ctx context.Context, stepID string) error {
 				return e.Store.HoldStep(ctx, st.ID)
 			}
 			in.CanRunCommands = t.env.AllowShell
-			return e.run(ctx, st, t, in)
+			// Like a run without asking, commands go through unasked only for the user's own requests.
+			return e.run(ctx, st, t, in, t.env.AutoOps && selfEntered(d.Sources))
 		}
 		notRun = "\n\n（ファイルは変更していません。文章での案です。理由：" + why + "）"
 	}

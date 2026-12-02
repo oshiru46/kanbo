@@ -180,7 +180,12 @@ func (s *Server) stepLog(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"lines": lines})
+	ops, err := s.Store.ListStepOps(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"lines": lines, "operations": ops})
 }
 
 // tryRoute answers "where would a coding step with this repository and text go?", for checking rules

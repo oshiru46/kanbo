@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -117,14 +118,26 @@ func (e *Engine) target(ctx context.Context, repo, envID, agent string) (t runTa
 // run lets the agent work on the step in a worktree and records the outcome on the step.
 // Problems with the repository fail the step with a readable reason; only a failed agent call is returned
 // as an error, so that the job is retried.
-func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any) error {
+// autoOps lets the commands the agent asks for through without waiting for the human.
+func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any, autoOps bool) error {
 	// The cleanup must happen even when Kanbo is shutting down.
 	bg := context.WithoutCancel(ctx)
 	fail := func(msg string) error {
 		_, err := e.Store.FinishStep(bg, st.ID, store.StepFailed, "", msg)
 		return err
 	}
-	if err := e.Store.ExtendStepJob(ctx, st.ID, e.Now().Add(e.CodeTimeout+2*time.Minute)); err != nil {
+	// The commands this step asked for earlier, some of them allowed by now and run below.
+	ops, err := e.Store.ListStepOps(ctx, st.ID)
+	if err != nil {
+		return err
+	}
+	lease := e.CodeTimeout + 2*time.Minute
+	for _, o := range ops {
+		if o.State == store.OpAllowed {
+			lease += opTimeout
+		}
+	}
+	if err := e.Store.ExtendStepJob(ctx, st.ID, e.Now().Add(lease)); err != nil {
 		return err
 	}
 	// One work branch per task: its steps never run at once (they share the repository as a resource), so
@@ -173,13 +186,21 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any)
 		return fail("作業用のフォルダを確認できませんでした（" + err.Error() + "）")
 	}
 
-	var out struct {
-		Result        string `json:"result"`
-		Succeeded     bool   `json:"succeeded"`
-		FailureReason string `json:"failure_reason"`
+	if ops, err = e.runOps(ctx, wt, ops, say); err != nil {
+		return err
 	}
-	err = e.traced(ctx, "run", "", st.TaskID, t.agent, input, &out, e.CodeTimeout, func(ctx context.Context, in string) (llm.Response, error) {
-		return e.Coder.Code(ctx, llm.CodeRequest{Request: llm.Request{System: codePrompt, Input: in, Schema: partSchema, Model: t.agent},
+	in, err := withOps(input, ops, st.Result)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Result        string         `json:"result"`
+		Succeeded     bool           `json:"succeeded"`
+		FailureReason string         `json:"failure_reason"`
+		Commands      []askedCommand `json:"commands"`
+	}
+	err = e.traced(ctx, "run", "", st.TaskID, t.agent, in, &out, e.CodeTimeout, func(ctx context.Context, in string) (llm.Response, error) {
+		return e.Coder.Code(ctx, llm.CodeRequest{Request: llm.Request{System: codePrompt, Input: in, Schema: codeSchema, Model: t.agent},
 			Dir: wt, AllowShell: t.env.AllowShell, Progress: say})
 	})
 	if err != nil {
@@ -200,9 +221,16 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any)
 			return fail("変更をコミットできませんでした（" + err.Error() + "）。変更は " + wt + " に残しています")
 		}
 	}
-	if after, _ := git(bg, wt, "rev-parse", "HEAD"); after != before {
-		stat, _ := git(bg, wt, "diff", "--stat", before, after)
-		diff, _ := git(bg, wt, "diff", before, after)
+	// A step that stopped for its commands has committed before: its changes count from its first commit.
+	first := before
+	if log, err := git(bg, wt, "log", "--format=%H", "--fixed-strings", "--grep=Kanbo step "+st.ID, before); err == nil && log != "" {
+		if parent, err := git(bg, wt, "rev-parse", log[strings.LastIndexByte(log, '\n')+1:]+"^"); err == nil {
+			first = parent
+		}
+	}
+	if after, _ := git(bg, wt, "rev-parse", "HEAD"); after != first {
+		stat, _ := git(bg, wt, "diff", "--stat", first, after)
+		diff, _ := git(bg, wt, "diff", first, after)
 		if err := e.Store.SaveStepRun(bg, st.ID, branch, truncate(diff, maxDiff)); err != nil {
 			return err
 		}
@@ -216,6 +244,12 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any)
 			}
 			cancel()
 		}
+	}
+
+	// The agent needs something done that it may not do itself: stop here, and go on once that is settled.
+	if asked := wanted(out.Commands, len(ops)); len(asked) > 0 {
+		say("Kanbo に実行を頼む操作があります（" + strconv.Itoa(len(asked)) + "件）")
+		return e.Store.RequestOps(bg, st.ID, strings.TrimSpace(out.Result), asked, autoOps)
 	}
 
 	state, reason := store.StepDone, ""

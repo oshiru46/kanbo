@@ -265,7 +265,7 @@ function renderLists() {
     <div class="item">
       <div class="row"><small>${esc(w.task_title)}</small><div class="spacer"></div>${pill(STEP_STATE.approval)}</div>
       <div>${esc(w.title)}</div>
-      <small class="body">${esc(w.environment_name)} · ${esc(w.repo)}${runNotes(w)}</small>
+      ${(w.operations || []).length ? opsAsked(w.operations) : `<small class="body">${esc(w.environment_name)} · ${esc(w.repo)}${runNotes(w)}</small>`}
       <div class="row" style="margin-top:6px"><button class="primary" data-step-allow="${esc(w.id)}">実行する</button><button data-step-refuse="${esc(w.id)}">見送る</button><button data-open="${esc(w.task_id)}">タスクを見る</button></div>
     </div>`).join('');
   // Finished work Kanbo could not take in by itself: the human decides.
@@ -279,6 +279,11 @@ function renderLists() {
   $('#tasks').innerHTML = (waiting ? `<h2>実行の承認待ち</h2>${waiting}` : '') + (branches ? `<h2${waiting ? ' style="margin-top:18px"' : ''}>取り込み待ちの変更</h2>${branches}` : '') + (waiting || branches ? '<h2 style="margin-top:18px">タスク</h2>' : '') + (soon.length ? `<h2>期限が近い（${SOON_DAYS}日以内）</h2>${soon.map(card).join('')}<h2 style="margin-top:18px">そのほか</h2>` : '')
     + (rest.map(card).join('') || (soon.length ? '' : '<div class="empty">タスクはありません。</div>'));
 }
+
+// The commands a step asks Kanbo to run for it, as the human has to see them to decide.
+const opsAsked = ops => `<small class="body">このステップが、次のコマンドの実行を求めています。作業フォルダの外にも届きます。</small>`
+  + ops.map(o => `<pre class="diff" style="white-space:pre-wrap;margin:6px 0 2px">${esc(o.command)}</pre><small class="body">${esc(o.reason)}</small>`).join('');
+const OP_STATE = { pending: '承認待ち', allowed: '実行待ち', refused: '見送り', done: '成功', failed: '失敗' };
 
 // What became of the changes a step committed to its work branch.
 function landing(s) {
@@ -486,12 +491,13 @@ function renderGraph() {
     ${s.category === 'coding' ? `<h3>実行先</h3>
       <div class="row"><select id="stepEnv" aria-label="実行環境" style="flex:1;min-width:0"><option value="">未定</option>${graph.environments.map(e => `<option value="${esc(e.id)}" ${e.id === s.environment_id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select><button data-step-env>変更</button></div>
       <small>${esc(s.environment_note)}${s.repo ? ' · 場所：' + esc(s.repo) : ''}</small>
-      ${s.state === 'approval' ? `<div class="notice warn">このステップは、実行するとリポジトリの作業用ブランチでファイルを書き換えます。<div class="row" style="margin-top:6px"><button class="primary" data-step-allow="${esc(s.id)}">実行する</button><button data-step-refuse="${esc(s.id)}">見送る</button></div></div>` : ''}
+      ${s.state === 'approval' ? `<div class="notice warn">${stepLog.id === s.id && stepLog.operations.some(o => o.state === 'pending') ? opsAsked(stepLog.operations.filter(o => o.state === 'pending')) : 'このステップは、実行するとリポジトリの作業用ブランチでファイルを書き換えます。'}<div class="row" style="margin-top:6px"><button class="primary" data-step-allow="${esc(s.id)}">実行する</button><button data-step-refuse="${esc(s.id)}">見送る</button></div></div>` : ''}
       ${s.branch ? landing(s) : ''}` : ''}
     ${s.instructions ? `<h3>指示</h3><div class="text">${esc(s.instructions)}</div>` : ''}
     ${s.error ? `<div class="notice bad">${esc(s.error)}</div>` : ''}
     ${s.result ? `<h3>結果</h3><div class="text">${linkify(s.result)}</div>` : ''}
     ${stepLog.id === s.id && stepLog.lines.length ? `<details ${s.state === 'running' ? 'open' : ''}><summary>実行ログ（${stepLog.lines.length}行）</summary><pre class="diff" style="white-space:pre-wrap">${esc(stepLog.lines.map(l => time(l.at) + '  ' + l.text).join('\n'))}</pre></details>` : ''}
+    ${stepLog.id === s.id && stepLog.operations.some(o => o.state !== 'pending') ? `<details><summary>頼まれた操作（${stepLog.operations.filter(o => o.state !== 'pending').length}件）</summary>${stepLog.operations.filter(o => o.state !== 'pending').map(o => `<pre class="diff" style="white-space:pre-wrap">$ ${esc(o.command)}\n［${OP_STATE[o.state] || esc(o.state)}${o.state === 'failed' ? '・終了コード ' + o.exit_code : ''}］${o.output ? '\n' + esc(o.output) : ''}</pre>`).join('')}</details>` : ''}
     ${s.diff ? `<details><summary>変更の差分</summary><pre class="diff">${esc(s.diff)}</pre></details>` : ''}`;
 }
 
@@ -502,14 +508,15 @@ async function loadGraph() {
 }
 
 // The log of the picked step's run. Fetched apart from the graph, and again whenever the graph changes.
-let stepLog = { id: null, lines: [] };
+let stepLog = { id: null, lines: [], operations: [] };
 async function loadStepLog() {
   const s = graph.tasks.flatMap(t => t.steps).find(s => s.id === pickedStep);
   if (!s || s.category !== 'coding') return;
   const id = s.id, r = await api('GET', `/api/steps/${encodeURIComponent(id)}/log`);
   if (id !== pickedStep) return;
-  const grew = stepLog.id !== id || stepLog.lines.length !== r.lines.length;
-  stepLog = { id, lines: r.lines };
+  const ops = r.operations || [], key = o => o.id + o.state;
+  const grew = stepLog.id !== id || stepLog.lines.length !== r.lines.length || stepLog.operations.map(key).join() !== ops.map(key).join();
+  stepLog = { id, lines: r.lines, operations: ops };
   if (grew) renderGraph();
 }
 
@@ -581,6 +588,8 @@ function renderEnvs() {
       <small>オンでも、人から届いた文面を含むタスクは必ず承認待ちになります。</small>
       <label class="row" style="gap:5px"><input type="checkbox" data-f="allow_shell" ${e.allow_shell ? 'checked' : ''}> コマンドの実行を許可する</label>
       <small>テストやビルドを実行できます。コマンドは作業フォルダの外にも届きます。</small>
+      <label class="row" style="gap:5px"><input type="checkbox" data-f="auto_ops" ${e.auto_ops ? 'checked' : ''}> 頼まれた操作を承認なしで実行する</label>
+      <small>エージェントは、作業フォルダの外に届くコマンド（ツールのインストールなど）を自分では実行せず、Kanbo に頼みます。オフのときは、コマンドを見て「実行する」か「見送る」を選びます。オンにすると確認なしで実行されます（人から届いた文面を含むタスクは、必ず承認待ちになります）。</small>
       <label class="row" style="gap:5px"><input type="checkbox" data-f="manual_merge" ${e.manual_merge ? 'checked' : ''}> 変更を自動で取り込まない</label>
       <small>オフのとき、タスクのステップがすべて成功すると、変更を元のブランチに自動で取り込みます。衝突などで取り込めないときだけ、タスクの一覧に出ます。</small>
       <label>push してよいリポジトリ（1行に1つ。空なら push しない。push するのは作業用ブランチだけ）<textarea data-f="push_repos" style="min-height:40px" placeholder="例：D:\\workspace\\kanbo">${esc((e.push_repos || []).join('\n'))}</textarea></label>

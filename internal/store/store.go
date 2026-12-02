@@ -186,6 +186,17 @@ CREATE TABLE IF NOT EXISTS step_logs (
   text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS step_logs_step ON step_logs(step_id, id);
+CREATE TABLE IF NOT EXISTS step_ops (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  step_id TEXT NOT NULL,
+  command TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,
+  output TEXT NOT NULL DEFAULT '',
+  exit_code INTEGER NOT NULL DEFAULT 0,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS step_ops_step ON step_ops(step_id, id);
 CREATE TABLE IF NOT EXISTS memories (
   id TEXT PRIMARY KEY,
   text TEXT NOT NULL,
@@ -227,6 +238,7 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"environments", "allow_shell", "INTEGER NOT NULL DEFAULT 0"},
 	{"environments", "push_repos", "TEXT NOT NULL DEFAULT '[]'"},
 	{"environments", "manual_merge", "INTEGER NOT NULL DEFAULT 0"},
+	{"environments", "auto_ops", "INTEGER NOT NULL DEFAULT 0"},
 	{"steps", "landed", "TEXT NOT NULL DEFAULT ''"},
 	{"steps", "land_note", "TEXT NOT NULL DEFAULT ''"},
 }

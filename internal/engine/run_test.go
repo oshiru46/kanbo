@@ -22,13 +22,20 @@ type fakeCoder struct {
 	during func()
 	// fail makes the agent report that it did not reach the goal.
 	fail bool
+	// asks are the commands the agent asks Kanbo to run, per call; later is what it writes once it goes on.
+	asks  [][]askedCommand
+	later map[string]string
 }
 
 func (f *fakeCoder) CanCode(string) bool { return true }
 
 func (f *fakeCoder) Code(_ context.Context, req llm.CodeRequest) (llm.Response, error) {
 	f.calls = append(f.calls, req)
-	for name, text := range f.files {
+	files := f.files
+	if len(f.calls) > 1 && f.later != nil {
+		files = f.later
+	}
+	for name, text := range files {
 		if err := os.WriteFile(filepath.Join(req.Dir, name), []byte(text), 0o644); err != nil {
 			return llm.Response{}, err
 		}
@@ -39,7 +46,11 @@ func (f *fakeCoder) Code(_ context.Context, req llm.CodeRequest) (llm.Response, 
 	if f.during != nil {
 		f.during()
 	}
-	b, _ := json.Marshal(partReply("NOTES.md を足しました", !f.fail))
+	reply := partReply("NOTES.md を足しました", !f.fail)
+	if n := len(f.calls) - 1; n < len(f.asks) {
+		reply["commands"] = f.asks[n]
+	}
+	b, _ := json.Marshal(reply)
 	return llm.Response{JSON: b}, nil
 }
 

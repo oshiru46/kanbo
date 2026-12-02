@@ -75,7 +75,12 @@ func (r *Reminder) Check(ctx context.Context) (int, error) {
 	}
 	runs := map[string][]note{}
 	for _, w := range waiting {
-		runs[w.TaskID] = append(runs[w.TaskID], note{"run:" + w.ID, "Kanbo：実行の承認待ち", w.Title + "（" + w.EnvName + "）", w.TaskID})
+		n := note{"run:" + w.ID, "Kanbo：実行の承認待ち", w.Title + "（" + w.EnvName + "）", w.TaskID}
+		if len(w.Operations) > 0 {
+			// A step can stop for commands more than once: each batch is announced.
+			n.key, n.title, n.body = fmt.Sprintf("ops:%d", w.Operations[0].ID), "Kanbo：操作の承認待ち", w.Operations[0].Command
+		}
+		runs[w.TaskID] = append(runs[w.TaskID], n)
 	}
 	sent := 0
 	for _, t := range tasks {

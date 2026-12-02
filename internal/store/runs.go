@@ -46,6 +46,12 @@ func (s *Store) DecideStep(ctx context.Context, id string, allow bool) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET updated_at=? WHERE id=?`, now, st.TaskID); err != nil {
 			return err
 		}
+		// A step that already ran and waits with commands for Kanbo to run: the answer is about those.
+		if ops, err := listOps(ctx, tx, id, OpPending); err != nil {
+			return err
+		} else if len(ops) > 0 {
+			return decideOps(ctx, tx, st, allow, now)
+		}
 		if !allow {
 			if _, err := tx.ExecContext(ctx, `UPDATE steps SET state=?, error=?, finished_at=? WHERE id=?`,
 				StepFailed, "実行を見送りました（人間の判断）", now, id); err != nil {
@@ -118,6 +124,8 @@ type WaitingStep struct {
 	WillPush   bool `json:"will_push"`
 	// WillMerge: the changes are taken into the user's branch by themselves once the task's steps are done.
 	WillMerge bool `json:"will_merge"`
+	// Operations are the commands the step asks Kanbo to run; empty when it waits to start its run.
+	Operations []StepOp `json:"operations"`
 }
 
 // ListWaitingSteps returns the steps waiting for approval, oldest first.
@@ -151,6 +159,9 @@ func (s *Store) ListWaitingSteps(ctx context.Context) ([]WaitingStep, error) {
 				return err
 			}
 			w := WaitingStep{Step: st, TaskTitle: titles[i]}
+			if w.Operations, err = listOps(ctx, tx, id, OpPending); err != nil {
+				return err
+			}
 			for _, e := range envs {
 				if e.ID == st.EnvID {
 					w.EnvName, w.AllowShell, w.WillMerge = e.Name, e.AllowShell, !e.ManualMerge
