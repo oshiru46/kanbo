@@ -22,7 +22,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 button,select{background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:6px 10px;cursor:pointer}
 button:hover{border-color:var(--accent)}button:disabled{opacity:.45;cursor:default}
 .primary{background:var(--accent);color:var(--bg);font-weight:700;border:0}
-textarea,input[type=text]{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;width:100%}
+textarea,input[type=text],input[type=search]{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;width:100%}
 textarea{min-height:90px;resize:vertical}
 form{display:grid;gap:8px;margin-bottom:18px}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -51,7 +51,7 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
 <body>
 <header>
   <div class="brand"><span>✳</span> Kanbo</div>
-  <span class="muted">段階1 · 手動入力から承認まで</span>
+  <span class="muted">段階2（途中） · 重複の統合と検索</span>
   <div class="spacer"></div>
   <span id="err"></span>
   <button id="settingsBtn" aria-expanded="false" aria-controls="settings">エージェント設定</button>
@@ -87,6 +87,7 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
   </section>
   <section class="pane">
     <h2>タスク</h2>
+    <input type="search" id="q" placeholder="タスクと受信を検索…" aria-label="検索" style="margin-bottom:10px">
     <div id="tasks"></div>
   </section>
   <section class="pane" id="detail"><div class="empty">タスクを選ぶと、秘書の調査結果と返信案がここに表示されます。</div></section>
@@ -105,6 +106,7 @@ const TRACE_KIND = { triage: '受信の分類', work: '調査と返信案', huma
 const pill = ([label, cls]) => `<span class="pill ${cls}">${esc(label)}</span>`;
 
 let state = { events: [], tasks: [] };
+let query = '', hits = [];   // search text and its results; while set, the task pane shows the results
 let meta = { agents: [], choices: [], settings: {} };   // agent CLIs, selectable specs, default agents
 
 const agentOf = spec => meta.agents.find(a => a.id === String(spec).split(':')[0]);
@@ -155,6 +157,15 @@ function renderLists() {
       ${e.state === 'no_task' || e.state === 'error' ? `<div><button data-promote="${esc(e.id)}">タスクにする</button></div>` : ''}
     </div>`).join('') || '<div class="empty">まだ何も届いていません。</div>';
 
+  if (query) {
+    $('#tasks').innerHTML = hits.map(h => `
+      <div class="item ${h.task_id ? 'click' : ''} ${h.task_id && h.task_id === selected ? 'selected' : ''}" ${h.task_id ? `data-open="${esc(h.task_id)}"` : ''}>
+        <div class="row">${pill((h.task_id ? TASK_STATE : EVENT_STATE)[h.state] || [h.state, ''])}${h.task_id ? '' : '<span class="pill">受信</span>'}<div class="spacer"></div><small>${time(h.at)}</small></div>
+        <div>${esc(h.title)}</div>
+        <small class="body">${esc(h.snippet)}</small>
+      </div>`).join('') || '<div class="empty">見つかりませんでした。</div>';
+    return;
+  }
   const order = { waiting_human: 0, awaiting_approval: 0, failed: 1, running: 2, triaged: 2, done: 3 };
   const tasks = [...state.tasks].sort((a, b) => (order[a.state] - order[b.state]) || (b.created_at - a.created_at));
   $('#tasks').innerHTML = tasks.map(t => `
@@ -179,7 +190,17 @@ function rerunBody(text) {
 function renderDetail(d) {
   const t = d.task;
   let h = `<div class="row"><h1>${esc(t.title)}</h1><div class="spacer"></div>${t.agent ? `<span class="pill">${esc(specLabel(t.agent))}</span>` : ''}${pill(TASK_STATE[t.state] || [t.state, ''])}</div>`;
-  h += `<h3>元のメッセージ</h3>` + d.sources.map(s => `<div class="notice"><small>${esc(s.channel)} · ${esc(s.from)} · ${time(s.received_at)}</small>\n${esc(s.text)}</div>`).join('');
+  // With several messages, each can be split off again: that is how a wrong merge by the secretary is undone.
+  const many = d.sources.length > 1;
+  h += `<h3>元のメッセージ${many ? `（${d.sources.length}件）` : ''}</h3>` + d.sources.map(s => `<div class="notice"><small>${esc(s.channel)} · ${esc(s.from)} · ${time(s.received_at)}</small>\n${esc(s.text)}${
+    many ? `\n<button data-split="${esc(s.id)}">別のタスクに分ける</button>` : ''}</div>`).join('');
+  const others = state.tasks.filter(o => o.id !== t.id && o.state !== 'done');
+  if (t.state !== 'done' && others.length) {
+    h += `<details><summary>同じ用件のタスクがほかにある</summary><div class="row" style="margin-top:8px">
+      <select id="mergeInto" aria-label="統合先" style="flex:1;min-width:0">${others.map(o => `<option value="${esc(o.id)}">${esc(o.title)}</option>`).join('')}</select>
+      <button data-merge>このタスクを選んだタスクに統合</button></div>
+      <small>元のメッセージとやり取りを統合先へ移し、秘書がまとめて調べ直します。このタスクはなくなります。</small></details>`;
+  }
 
   if (t.state === 'triaged' || t.state === 'running') h += `<div class="notice">秘書が作業しています。終わるとここに結果が表示されます。</div>`;
   if (t.state === 'failed') h += `<div class="notice bad">実行に失敗しました：${esc(t.last_error)}</div><div class="row"><button data-retry>もう一度実行する</button>${reagent(t)}</div>`;
@@ -217,12 +238,15 @@ function renderDetail(d) {
 }
 
 async function refresh() {
-  state = await api('GET', '/api/state');
+  const q = query;
+  const [st, found] = await Promise.all([api('GET', '/api/state'), q ? api('GET', '/api/search?q=' + encodeURIComponent(q)) : { hits: [] }]);
+  if (q !== query) return;   // the search text changed while waiting; a newer refresh is on its way
+  state = st; hits = found.hits;
   renderLists();
   if (!selected) return;
   let d;
   try { d = await api('GET', '/api/tasks/' + encodeURIComponent(selected)); } catch { return; }
-  const key = [d.task.id, d.task.state, d.task.updated_at, d.traces.length, d.messages.length].join('|');
+  const key = [d.task.id, d.task.state, d.task.updated_at, d.traces.length, d.messages.length, d.sources.length, state.tasks.length].join('|');
   if (key !== renderedKey) { renderedKey = key; renderDetail(d); }
 }
 
@@ -233,6 +257,13 @@ document.addEventListener('click', e => {
   if (open) { selected = open.dataset.open; history.replaceState(null, '', '#' + encodeURIComponent(selected)); renderedKey = ''; return act(async () => {}); }
   if (!selected) return;
   const base = '/api/tasks/' + encodeURIComponent(selected);
+  const split = e.target.closest('[data-split]');
+  if (split) return act(() => api('POST', base + '/split', { event_id: split.dataset.split }));
+  if (e.target.closest('[data-merge]')) return act(async () => {
+    const into = $('#mergeInto').value;
+    await api('POST', base + '/merge', { into });
+    selected = into; history.replaceState(null, '', '#' + encodeURIComponent(into)); renderedKey = '';
+  });
   if (e.target.closest('[data-approve]')) return act(() => api('POST', base + '/approve', { draft: $('#draft') ? $('#draft').value : '' }));
   if (e.target.closest('[data-retry]')) return act(() => api('POST', base + '/reply', rerunBody('')));
   if (e.target.closest('[data-answer]')) {
@@ -251,6 +282,12 @@ $('#recheck').addEventListener('click', () => act(loadMeta));
 document.addEventListener('change', e => {
   const key = e.target.dataset.setting;
   if (key) act(async () => { await api('PUT', '/api/settings', { [key]: e.target.value }); await loadMeta(); });
+});
+
+let searchTimer;
+$('#q').addEventListener('input', e => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { query = e.target.value.trim(); refresh().catch(showError); }, 200);
 });
 
 $('#form').addEventListener('submit', e => {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -158,5 +159,64 @@ func TestAgentsAndSettings(t *testing.T) {
 	task, _, err := st.CreateTaskFromEvent(ctx, "e1", "x", false, "r")
 	if err != nil || task.Agent != "claude:opus" {
 		t.Fatalf("agent not carried to the task: %+v %v", task, err)
+	}
+}
+
+func TestSearchSplitMerge(t *testing.T) {
+	st, h := newTestServer(t)
+	ctx := context.Background()
+	mk := func(body, title string) (store.Event, store.Task) {
+		t.Helper()
+		ev, _, err := st.AddEvent(ctx, "", "手動", "自分", body, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, _, err := st.CreateTaskFromEvent(ctx, ev.ID, title, false, "依頼")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev, task
+	}
+	_, a := mk("認証の設計を調べる", "認証の設計")
+	evB, b := mk("ログの保存期間を決める", "ログの保存期間")
+
+	w := do(h, "GET", "/api/search?q="+url.QueryEscape("認証"), "", nil)
+	var found struct {
+		Hits []store.SearchHit `json:"hits"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &found); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("search: %d %v", w.Code, err)
+	}
+	if len(found.Hits) != 1 || found.Hits[0].TaskID != a.ID {
+		t.Fatalf("search hits: %+v", found.Hits)
+	}
+	if w := do(h, "GET", "/api/search?q=", "", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"hits":[]`) {
+		t.Errorf("empty search: %d %s", w.Code, w.Body.String())
+	}
+
+	post := func(path, body string) int { return do(h, "POST", path, body, jsonCT).Code }
+	if got := post("/api/tasks/"+a.ID+"/merge", `{"into":"`+a.ID+`"}`); got != http.StatusConflict {
+		t.Errorf("merge into itself: %d, want 409", got)
+	}
+	if got := post("/api/tasks/"+a.ID+"/merge", `{"into":"nope"}`); got != http.StatusNotFound {
+		t.Errorf("merge into unknown: %d, want 404", got)
+	}
+	if got := post("/api/tasks/"+a.ID+"/split", `{"event_id":"`+evB.ID+`"}`); got != http.StatusNotFound {
+		t.Errorf("split a message of another task: %d, want 404", got)
+	}
+	if got := post("/api/tasks/"+b.ID+"/split", `{"event_id":"`+evB.ID+`"}`); got != http.StatusConflict {
+		t.Errorf("split the only message: %d, want 409", got)
+	}
+	if got := post("/api/tasks/"+b.ID+"/merge", `{"into":"`+a.ID+`"}`); got != http.StatusOK {
+		t.Fatalf("merge: %d", got)
+	}
+	if got := do(h, "GET", "/api/tasks/"+b.ID, "", nil).Code; got != http.StatusNotFound {
+		t.Errorf("merged task still exists: %d", got)
+	}
+	if got := post("/api/tasks/"+a.ID+"/split", `{"event_id":"`+evB.ID+`"}`); got != http.StatusCreated {
+		t.Fatalf("split: %d", got)
+	}
+	if tasks, _ := st.ListTasks(ctx); len(tasks) != 2 {
+		t.Errorf("want 2 tasks after split, got %d", len(tasks))
 	}
 }

@@ -22,7 +22,14 @@ var triagePrompt string
 //go:embed prompts/work.md
 var workPrompt string
 
-const triageSchema = `{"type":"object","properties":{"decision":{"type":"string","enum":["task","no_task"]},"needs_reply":{"type":"boolean"},"title":{"type":"string"},"reason":{"type":"string"}},"required":["decision","needs_reply","title","reason"],"additionalProperties":false}`
+const triageSchema = `{"type":"object","properties":{"decision":{"type":"string","enum":["task","existing_task","no_task"]},"task_id":{"type":"string"},"needs_reply":{"type":"boolean"},"title":{"type":"string"},"reason":{"type":"string"}},"required":["decision","task_id","needs_reply","title","reason"],"additionalProperties":false}`
+
+// How many unfinished tasks triage is shown as possible homes for a new message, and how much of each.
+const (
+	maxRelatedTasks   = 5
+	maxRelatedSources = 3
+	maxRelatedText    = 300
+)
 
 const workSchema = `{"type":"object","properties":{"research":{"type":"string"},"draft_reply":{"type":"string"},"question":{"type":"string"}},"required":["research","draft_reply","question"],"additionalProperties":false}`
 
@@ -118,7 +125,7 @@ func (e *Engine) ProcessOne(ctx context.Context) (bool, error) {
 			err = e.Store.MarkEventError(ctx, job.Ref, "分類に失敗しました："+herr.Error())
 		case store.JobWork:
 			err = e.Store.MarkTaskFailed(ctx, job.Ref, herr.Error())
-			if errors.Is(err, store.ErrBadState) {
+			if store.IsGone(err) {
 				err = nil
 			}
 		}
@@ -175,23 +182,60 @@ func (e *Engine) triage(ctx context.Context, eventID string) error {
 	if ev.State != store.EventReceived {
 		return nil // already triaged (retry after a crash, or a human got there first)
 	}
+	related, err := e.Store.RelatedOpenTasks(ctx, ev, maxRelatedTasks)
+	if err != nil {
+		return err
+	}
+	type openTask struct {
+		ID       string        `json:"id"`
+		Title    string        `json:"title"`
+		Messages []sourceInput `json:"messages"`
+	}
+	in := struct {
+		sourceInput
+		OpenTasks []openTask `json:"open_tasks"`
+	}{sourceInput{ev.Channel, ev.Sender, ev.Body}, []openTask{}}
+	offered := map[string]bool{}
+	for _, r := range related {
+		ot := openTask{ID: r.ID, Title: r.Title, Messages: []sourceInput{}}
+		for _, s := range r.Sources[:min(len(r.Sources), maxRelatedSources)] {
+			ot.Messages = append(ot.Messages, sourceInput{s.Channel, s.Sender, truncate(s.Body, maxRelatedText)})
+		}
+		in.OpenTasks = append(in.OpenTasks, ot)
+		offered[r.ID] = true
+	}
+
 	var out struct {
 		Decision   string `json:"decision"`
+		TaskID     string `json:"task_id"`
 		NeedsReply bool   `json:"needs_reply"`
 		Title      string `json:"title"`
 		Reason     string `json:"reason"`
 	}
-	if err := e.call(ctx, "triage", ev.ID, "", e.agent(ctx, store.SettingTriageAgent, e.TriageModel), triagePrompt, triageSchema,
-		sourceInput{ev.Channel, ev.Sender, ev.Body}, &out); err != nil {
+	if err := e.call(ctx, "triage", ev.ID, "", e.agent(ctx, store.SettingTriageAgent, e.TriageModel), triagePrompt, triageSchema, in, &out); err != nil {
+		return err
+	}
+	newTask := func(reason string) error {
+		title := strings.TrimSpace(out.Title)
+		if title == "" {
+			title = store.TitleFrom(ev.Body)
+		}
+		_, _, err := e.Store.CreateTaskFromEvent(ctx, ev.ID, title, out.NeedsReply, reason)
 		return err
 	}
 	switch out.Decision {
 	case "task":
-		title := strings.TrimSpace(out.Title)
-		if title == "" {
-			title = "（無題のタスク）"
+		return newTask(out.Reason)
+	case "existing_task":
+		// The model only proposes: the task must be one it was offered and must still be open.
+		// Otherwise the message becomes a task of its own, so nothing is lost.
+		if !offered[out.TaskID] {
+			return newTask(out.Reason + "（秘書が挙げた追加先は候補にないため、新しいタスクにした）")
 		}
-		_, _, err = e.Store.CreateTaskFromEvent(ctx, ev.ID, title, out.NeedsReply, out.Reason)
+		_, err := e.Store.AttachEventToTask(ctx, ev.ID, out.TaskID, out.Reason)
+		if store.IsGone(err) {
+			return newTask(out.Reason + "（追加先のタスクが完了または統合済みのため、新しいタスクにした）")
+		}
 		return err
 	case "no_task":
 		return e.Store.ResolveEventNoTask(ctx, ev.ID, out.Reason)
@@ -202,6 +246,9 @@ func (e *Engine) triage(ctx context.Context, eventID string) error {
 
 func (e *Engine) work(ctx context.Context, taskID string) error {
 	d, err := e.Store.GetTaskDetail(ctx, taskID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil // merged into another task by a human
+	}
 	if err != nil {
 		return err
 	}
@@ -226,8 +273,10 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 		PreviousDraft    string        `json:"previous_draft"`
 	}{Title: d.Task.Title, NeedsReply: d.Task.NeedsReply, Sources: []sourceInput{}, Conversation: []msg{},
 		PreviousResearch: d.Task.Research, PreviousDraft: d.Task.Draft}
+	basedOn := []string{}
 	for _, s := range d.Sources {
 		in.Sources = append(in.Sources, sourceInput{s.Channel, s.Sender, s.Body})
+		basedOn = append(basedOn, s.ID)
 	}
 	for _, m := range d.Messages {
 		in.Conversation = append(in.Conversation, msg{m.Who, m.Text})
@@ -246,5 +295,16 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 	if err := e.call(ctx, "work", "", taskID, agent, workPrompt, workSchema, in, &out); err != nil {
 		return err
 	}
-	return e.Store.SaveWorkResult(ctx, taskID, strings.TrimSpace(out.Research), strings.TrimSpace(out.DraftReply), strings.TrimSpace(out.Question))
+	err = e.Store.SaveWorkResult(ctx, taskID, strings.TrimSpace(out.Research), strings.TrimSpace(out.DraftReply), strings.TrimSpace(out.Question), basedOn)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil // merged into another task while this was running; that task is worked on again
+	}
+	return err
+}
+
+func truncate(s string, max int) string {
+	if r := []rune(s); len(r) > max {
+		return string(r[:max]) + "…"
+	}
+	return s
 }

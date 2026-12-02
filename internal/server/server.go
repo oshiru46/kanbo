@@ -71,6 +71,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}", s.task)
 	mux.HandleFunc("POST /api/tasks/{id}/reply", s.reply)
 	mux.HandleFunc("POST /api/tasks/{id}/approve", s.approve)
+	mux.HandleFunc("POST /api/tasks/{id}/split", s.split)
+	mux.HandleFunc("POST /api/tasks/{id}/merge", s.merge)
+	mux.HandleFunc("GET /api/search", s.search)
 	mux.HandleFunc("GET /api/agents", s.agents)
 	mux.HandleFunc("PUT /api/settings", s.saveSettings)
 	mux.HandleFunc("GET /api/stream", s.stream)
@@ -261,6 +264,48 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
 	}
 	s.changed()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// split undoes a merge: one source message of the task becomes a task of its own.
+func (s *Server) split(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		EventID string `json:"event_id"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	t, err := s.Store.SplitSource(r.Context(), r.PathValue("id"), in.EventID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.changed()
+	writeJSON(w, http.StatusCreated, map[string]any{"task": t})
+}
+
+// merge moves everything from the task in the path into another unfinished task.
+func (s *Server) merge(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Into string `json:"into"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if err := s.Store.MergeTasks(r.Context(), r.PathValue("id"), in.Into); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.changed()
+	writeJSON(w, http.StatusOK, map[string]string{"task_id": in.Into})
+}
+
+func (s *Server) search(w http.ResponseWriter, r *http.Request) {
+	hits, err := s.Store.Search(r.Context(), r.URL.Query().Get("q"), 30)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"hits": hits})
 }
 
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) {

@@ -25,6 +25,9 @@ func (f *fakeLLM) Structured(_ context.Context, req llm.Request) (llm.Response, 
 	}
 	r := f.replies[0]
 	f.replies = f.replies[1:]
+	if fn, ok := r.(func(llm.Request) any); ok {
+		r = fn(req) // a reply that depends on the request, or that acts while the model is "thinking"
+	}
 	if err, ok := r.(error); ok {
 		return llm.Response{}, err
 	}

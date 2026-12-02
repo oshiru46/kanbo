@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -44,7 +46,7 @@ const (
 
 var allowedTransitions = map[string][]string{
 	TaskTriaged:          {TaskRunning},
-	TaskRunning:          {TaskRunning, TaskWaitingHuman, TaskAwaitingApproval, TaskFailed},
+	TaskRunning:          {TaskRunning, TaskTriaged, TaskWaitingHuman, TaskAwaitingApproval, TaskFailed},
 	TaskWaitingHuman:     {TaskTriaged},
 	TaskAwaitingApproval: {TaskTriaged, TaskDone},
 	TaskFailed:           {TaskTriaged},
@@ -129,6 +131,7 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(kind UNINDEXED, ref UNINDEXED, text);
 `
 
 // Columns added after the first release. CREATE TABLE IF NOT EXISTS does not alter existing tables.
@@ -245,7 +248,12 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate schema: %w", err)
 	}
-	return &Store{db: db}, nil
+	s := &Store{db: db}
+	if err := s.rebuildSearch(context.Background()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("build search index: %w", err)
+	}
+	return s, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -325,8 +333,10 @@ func (s *Store) AddEvent(ctx context.Context, id, channel, sender, body, agent s
 		if err := logActivity(ctx, tx, "event_received", id, channel+" から受信", now); err != nil {
 			return err
 		}
-		ev, err = getEvent(ctx, tx, id)
-		return err
+		if ev, err = getEvent(ctx, tx, id); err != nil {
+			return err
+		}
+		return indexEvent(ctx, tx, ev)
 	})
 	return ev, dup, err
 }
@@ -367,6 +377,9 @@ func createTask(ctx context.Context, tx *sql.Tx, ev Event, title string, needsRe
 	if err := enqueue(ctx, tx, JobWork, t.ID, now); err != nil {
 		return t, err
 	}
+	if err := indexTask(ctx, tx, t.ID); err != nil {
+		return t, err
+	}
 	return t, logActivity(ctx, tx, "task_created", t.ID, activityText+"："+title, now)
 }
 
@@ -398,11 +411,7 @@ func (s *Store) PromoteEvent(ctx context.Context, eventID string) (t Task, err e
 		if ev.State != EventNoTask && ev.State != EventError {
 			return ErrBadState
 		}
-		title := []rune(ev.Body)
-		if len(title) > 40 {
-			title = append(title[:40], '…')
-		}
-		t, err = createTask(ctx, tx, ev, string(title), true, "人間がタスク化を指示（秘書の判定："+ev.Reason+"）", "人間の指示でタスク化")
+		t, err = createTask(ctx, tx, ev, TitleFrom(ev.Body), true, "人間がタスク化を指示（秘書の判定："+ev.Reason+"）", "人間の指示でタスク化")
 		if err != nil {
 			return err
 		}
@@ -413,8 +422,22 @@ func (s *Store) PromoteEvent(ctx context.Context, eventID string) (t Task, err e
 	return t, err
 }
 
+// TitleFrom makes a task title out of a message body, for tasks created without the secretary naming them.
+func TitleFrom(body string) string {
+	title := []rune(strings.Join(strings.Fields(body), " "))
+	if len(title) > 40 {
+		title = append(title[:40], '…')
+	}
+	return string(title)
+}
+
 func (s *Store) ListEvents(ctx context.Context, limit int) ([]Event, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+eventCols+` FROM events ORDER BY received_at DESC, id DESC LIMIT ?`, limit)
+	return listEvents(ctx, s.db, limit)
+}
+
+// listEvents returns the newest events first; a negative limit means all of them.
+func listEvents(ctx context.Context, q querier, limit int) ([]Event, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+eventCols+` FROM events ORDER BY received_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -482,10 +505,19 @@ func (s *Store) StartTask(ctx context.Context, id string) error {
 
 // SaveWorkResult stores the secretary's output and hands the task to the human:
 // waiting_human when there is a question, awaiting_approval otherwise.
-func (s *Store) SaveWorkResult(ctx context.Context, id, research, draft, question string) error {
+// basedOn lists the source events the work read. If the task's sources changed in the meantime
+// (a message was added or split off), the result is kept as a previous result and the work is queued again.
+func (s *Store) SaveWorkResult(ctx context.Context, id, research, draft, question string, basedOn []string) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
+		current, err := queryStrings(ctx, tx, `SELECT event_id FROM task_sources WHERE task_id=? ORDER BY event_id`, id)
+		if err != nil {
+			return err
+		}
+		stale := !slices.Equal(current, slices.Sorted(slices.Values(basedOn)))
 		to := TaskAwaitingApproval
-		if question != "" {
+		if stale {
+			to, question = TaskTriaged, ""
+		} else if question != "" {
 			to = TaskWaitingHuman
 		}
 		if _, err := transition(ctx, tx, id, to); err != nil {
@@ -494,6 +526,15 @@ func (s *Store) SaveWorkResult(ctx context.Context, id, research, draft, questio
 		now := nowMS()
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET research=?, draft=?, question=?, last_error='' WHERE id=?`, research, draft, question, id); err != nil {
 			return err
+		}
+		if err := indexTask(ctx, tx, id); err != nil {
+			return err
+		}
+		if stale {
+			if err := enqueue(ctx, tx, JobWork, id, now); err != nil {
+				return err
+			}
+			return logActivity(ctx, tx, "task_requeued", id, "作業中に元のメッセージが変わったため再実行", now)
 		}
 		text := "確認待ちになりました"
 		if question != "" {
@@ -560,6 +601,9 @@ func (s *Store) ApproveTask(ctx context.Context, id, draft string) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO approvals(task_id,draft,at) VALUES(?,?,?)`, id, draft, now); err != nil {
 			return err
 		}
+		if err := indexTask(ctx, tx, id); err != nil {
+			return err
+		}
 		return logActivity(ctx, tx, "task_approved", id, "人間が承認しました", now)
 	})
 }
@@ -588,22 +632,11 @@ func (s *Store) GetTaskDetail(ctx context.Context, id string) (TaskDetail, error
 		if d.Task, err = getTask(ctx, tx, id); err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT e.id,e.channel,e.sender,e.body,e.state,e.reason,e.task_id,e.received_at,e.agent
-			FROM events e JOIN task_sources ts ON ts.event_id=e.id WHERE ts.task_id=? ORDER BY e.received_at`, id)
-		if err != nil {
+		if d.Sources, err = taskSources(ctx, tx, id); err != nil {
 			return err
 		}
-		for rows.Next() {
-			e, err := scanEvent(rows)
-			if err != nil {
-				rows.Close()
-				return err
-			}
-			d.Sources = append(d.Sources, e)
-		}
-		rows.Close()
 
-		rows, err = tx.QueryContext(ctx, `SELECT who,text,at FROM task_messages WHERE task_id=? ORDER BY id`, id)
+		rows, err := tx.QueryContext(ctx, `SELECT who,text,at FROM task_messages WHERE task_id=? ORDER BY id`, id)
 		if err != nil {
 			return err
 		}
