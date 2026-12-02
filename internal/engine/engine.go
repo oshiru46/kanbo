@@ -31,7 +31,13 @@ const (
 	maxRelatedText    = 300
 )
 
-const workSchema = `{"type":"object","properties":{"research":{"type":"string"},"draft_reply":{"type":"string"},"question":{"type":"string"}},"required":["research","draft_reply","question"],"additionalProperties":false}`
+// How many finished tasks the work is shown as reference, and how much of each result.
+const (
+	maxPastTasks = 3
+	maxPastText  = 800
+)
+
+const workSchema = `{"type":"object","properties":{"title":{"type":"string"},"research":{"type":"string"},"draft_reply":{"type":"string"},"question":{"type":"string"}},"required":["title","research","draft_reply","question"],"additionalProperties":false}`
 
 type Engine struct {
 	Store *store.Store
@@ -264,6 +270,14 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 		Who  string `json:"who"`
 		Text string `json:"text"`
 	}
+	// A finished task offered as reference: only what the human approved is reused.
+	type pastTask struct {
+		Title         string        `json:"title"`
+		FinishedOn    string        `json:"finished_on"`
+		Messages      []sourceInput `json:"messages"`
+		Research      string        `json:"research"`
+		ApprovedReply string        `json:"approved_reply"`
+	}
 	in := struct {
 		Title            string        `json:"title"`
 		NeedsReply       bool          `json:"needs_reply"`
@@ -271,8 +285,21 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 		Conversation     []msg         `json:"conversation"`
 		PreviousResearch string        `json:"previous_research"`
 		PreviousDraft    string        `json:"previous_draft"`
+		PastTasks        []pastTask    `json:"past_tasks"`
 	}{Title: d.Task.Title, NeedsReply: d.Task.NeedsReply, Sources: []sourceInput{}, Conversation: []msg{},
-		PreviousResearch: d.Task.Research, PreviousDraft: d.Task.Draft}
+		PreviousResearch: d.Task.Research, PreviousDraft: d.Task.Draft, PastTasks: []pastTask{}}
+	past, err := e.Store.RelatedDoneTasks(ctx, taskID, maxPastTasks)
+	if err != nil {
+		return err
+	}
+	for _, p := range past[:min(len(past), maxPastTasks)] {
+		pt := pastTask{Title: p.Title, Messages: []sourceInput{}, Research: truncate(p.Research, maxPastText),
+			ApprovedReply: truncate(p.Reply, maxPastText), FinishedOn: time.UnixMilli(p.DoneAt).Format("2006-01-02")}
+		for _, s := range p.Sources[:min(len(p.Sources), maxRelatedSources)] {
+			pt.Messages = append(pt.Messages, sourceInput{s.Channel, s.Sender, truncate(s.Body, maxRelatedText)})
+		}
+		in.PastTasks = append(in.PastTasks, pt)
+	}
 	basedOn := []string{}
 	for _, s := range d.Sources {
 		in.Sources = append(in.Sources, sourceInput{s.Channel, s.Sender, s.Body})
@@ -283,6 +310,7 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 	}
 
 	var out struct {
+		Title      string `json:"title"`
 		Research   string `json:"research"`
 		DraftReply string `json:"draft_reply"`
 		Question   string `json:"question"`
@@ -295,7 +323,8 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 	if err := e.call(ctx, "work", "", taskID, agent, workPrompt, workSchema, in, &out); err != nil {
 		return err
 	}
-	err = e.Store.SaveWorkResult(ctx, taskID, strings.TrimSpace(out.Research), strings.TrimSpace(out.DraftReply), strings.TrimSpace(out.Question), basedOn)
+	err = e.Store.SaveWorkResult(ctx, taskID, store.WorkResult{Title: truncate(strings.TrimSpace(out.Title), 80), Research: strings.TrimSpace(out.Research),
+		Draft: strings.TrimSpace(out.DraftReply), Question: strings.TrimSpace(out.Question)}, basedOn)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil // merged into another task while this was running; that task is worked on again
 	}

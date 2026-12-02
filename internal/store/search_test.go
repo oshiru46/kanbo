@@ -158,7 +158,7 @@ func TestRelatedOpenTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	src, _ := st.GetTaskDetail(ctx, other.ID)
-	if err := st.SaveWorkResult(ctx, other.ID, "", "", "", []string{src.Sources[0].ID}); err != nil {
+	if err := st.SaveWorkResult(ctx, other.ID, WorkResult{}, []string{src.Sources[0].ID}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.ApproveTask(ctx, other.ID, ""); err != nil {

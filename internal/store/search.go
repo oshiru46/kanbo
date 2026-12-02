@@ -404,3 +404,68 @@ func (s *Store) RelatedOpenTasks(ctx context.Context, ev Event, limit int) ([]Re
 	})
 	return out, err
 }
+
+// PastTask is a finished task: what was asked, what the secretary found, and the reply the human approved.
+type PastTask struct {
+	ID       string
+	Title    string
+	Sources  []Event
+	Research string
+	Reply    string
+	DoneAt   int64
+}
+
+// RelatedDoneTasks returns finished tasks that share vocabulary with the given task, best match first.
+// Only finished tasks qualify: their content was approved by the human, so it is safe to build on.
+func (s *Store) RelatedDoneTasks(ctx context.Context, taskID string, limit int) ([]PastTask, error) {
+	var out []PastTask
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		t, err := getTask(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		sources, err := taskSources(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		text := t.Title
+		for _, e := range sources {
+			text += "\n" + e.Body
+		}
+		docs, err := matchDocs(ctx, tx, matchAny(text, 64), 50)
+		if err != nil {
+			return err
+		}
+		seen := map[string]bool{taskID: true}
+		for _, d := range docs {
+			if len(out) >= limit {
+				break
+			}
+			ids := []string{d.ref}
+			if d.kind == "event" {
+				if ids, err = queryStrings(ctx, tx, `SELECT task_id FROM task_sources WHERE event_id=?`, d.ref); err != nil {
+					return err
+				}
+			}
+			for _, id := range ids {
+				if seen[id] {
+					continue
+				}
+				seen[id] = true
+				p, err := getTask(ctx, tx, id)
+				if errors.Is(err, ErrNotFound) || (err == nil && p.State != TaskDone) {
+					continue
+				} else if err != nil {
+					return err
+				}
+				src, err := taskSources(ctx, tx, id)
+				if err != nil {
+					return err
+				}
+				out = append(out, PastTask{ID: p.ID, Title: p.Title, Sources: src, Research: p.Research, Reply: p.Draft, DoneAt: p.UpdatedAt})
+			}
+		}
+		return nil
+	})
+	return out, err
+}

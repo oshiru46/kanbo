@@ -503,12 +503,27 @@ func (s *Store) StartTask(ctx context.Context, id string) error {
 	})
 }
 
+// WorkResult is what the secretary produced for a task.
+type WorkResult struct {
+	Title    string
+	Research string
+	Draft    string
+	Question string
+}
+
 // SaveWorkResult stores the secretary's output and hands the task to the human:
 // waiting_human when there is a question, awaiting_approval otherwise.
 // basedOn lists the source events the work read. If the task's sources changed in the meantime
 // (a message was added or split off), the result is kept as a previous result and the work is queued again.
-func (s *Store) SaveWorkResult(ctx context.Context, id, research, draft, question string, basedOn []string) error {
+// A non-empty Title replaces the task's title, so it follows the task as messages are added.
+func (s *Store) SaveWorkResult(ctx context.Context, id string, r WorkResult, basedOn []string) error {
+	research, draft, question := r.Research, r.Draft, r.Question
 	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if r.Title != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET title=? WHERE id=?`, r.Title, id); err != nil {
+				return err
+			}
+		}
 		current, err := queryStrings(ctx, tx, `SELECT event_id FROM task_sources WHERE task_id=? ORDER BY event_id`, id)
 		if err != nil {
 			return err

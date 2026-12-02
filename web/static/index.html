@@ -187,6 +187,17 @@ function rerunBody(text) {
   return sel && sel.value !== KEEP ? { text, agent: sel.value } : { text };
 }
 
+const pretty = json => { try { return JSON.stringify(JSON.parse(json), null, 2); } catch { return json; } };
+// How many finished tasks / open candidates the secretary was shown for this decision.
+function past(tr) {
+  try {
+    const i = JSON.parse(tr.input);
+    if (i.past_tasks && i.past_tasks.length) return `（過去のタスク ${i.past_tasks.length}件を含む）`;
+    if (i.open_tasks && i.open_tasks.length) return `（追加先の候補 ${i.open_tasks.length}件を含む）`;
+  } catch {}
+  return '';
+}
+
 function renderDetail(d) {
   const t = d.task;
   let h = `<div class="row"><h1>${esc(t.title)}</h1><div class="spacer"></div>${t.agent ? `<span class="pill">${esc(specLabel(t.agent))}</span>` : ''}${pill(TASK_STATE[t.state] || [t.state, ''])}</div>`;
@@ -227,11 +238,11 @@ function renderDetail(d) {
   }
   if (d.traces.length) {
     h += `<h3>判断の記録</h3>` + d.traces.map(tr => {
-      let out = tr.output;
-      try { out = JSON.stringify(JSON.parse(tr.output), null, 2); } catch {}
+      const out = pretty(tr.output);
       const meta = [tr.model, tr.duration_ms ? (tr.duration_ms / 1000).toFixed(1) + '秒' : '', tr.cost_usd ? '$' + tr.cost_usd.toFixed(4) : ''].filter(Boolean).join(' · ');
       return `<details><summary>${esc(TRACE_KIND[tr.kind] || tr.kind)} <small>${time(tr.at)}${meta ? ' · ' + esc(meta) : ''}</small>${tr.error ? ' <span class="pill bad">失敗</span>' : ''}</summary>
-        ${tr.error ? `<pre>エラー：${esc(tr.error)}</pre>` : ''}<pre>${esc(out)}</pre></details>`;
+        ${tr.error ? `<pre>エラー：${esc(tr.error)}</pre>` : ''}<pre>${esc(out)}</pre>
+        ${tr.input ? `<details><summary><small>秘書に渡した情報${past(tr)}</small></summary><pre>${esc(pretty(tr.input))}</pre></details>` : ''}</details>`;
     }).join('');
   }
   $('#detail').innerHTML = h;
