@@ -179,6 +179,13 @@ CREATE TABLE IF NOT EXISTS routing_rules (
   agent TEXT NOT NULL DEFAULT '',
   enabled INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS step_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  step_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS step_logs_step ON step_logs(step_id, id);
 CREATE TABLE IF NOT EXISTS notifications (
   key TEXT PRIMARY KEY,
   task_id TEXT NOT NULL,
@@ -928,6 +935,8 @@ func (s *Store) ListActivity(ctx context.Context, limit int) ([]Activity, error)
 //
 // A step that names a resource is not claimed while another step holding the same resource is running: the
 // resource works as a mutex, taken here by marking the step as running, and given back when the step finishes.
+// In the same way a step routed to an execution environment waits while that environment already has as many
+// running steps as it allows.
 func (s *Store) ClaimJob(ctx context.Context, now time.Time, lease time.Duration) (*Job, error) {
 	n := now.UnixMilli()
 	var j *Job
@@ -938,6 +947,9 @@ func (s *Store) ClaimJob(ctx context.Context, now time.Time, lease time.Duration
 				AND NOT (j.kind='step' AND EXISTS (SELECT 1 FROM steps mine JOIN steps other
 					ON other.resource=mine.resource AND other.id<>mine.id AND other.state='running'
 					WHERE mine.id=j.ref AND mine.resource<>''))
+				AND NOT (j.kind='step' AND EXISTS (SELECT 1 FROM steps mine JOIN environments e ON e.id=mine.env_id
+					WHERE mine.id=j.ref AND (SELECT COUNT(*) FROM steps other WHERE other.env_id=mine.env_id
+						AND other.id<>mine.id AND other.state='running') >= e.max_parallel))
 				ORDER BY j.id LIMIT 1)
 			RETURNING id,kind,ref,attempts,max_attempts`, n+lease.Milliseconds(), n).Scan(&c.ID, &c.Kind, &c.Ref, &c.Attempts, &c.MaxAttempts)
 		if errors.Is(err, sql.ErrNoRows) {

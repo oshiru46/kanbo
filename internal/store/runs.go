@@ -72,6 +72,35 @@ func (s *Store) SaveStepRun(ctx context.Context, id, branch, diff string) error 
 	return err
 }
 
+// StepLog is one line of what happened while a step ran in its environment.
+type StepLog struct {
+	At   int64  `json:"at"`
+	Text string `json:"text"`
+}
+
+func (s *Store) AppendStepLog(ctx context.Context, stepID, text string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO step_logs(step_id,at,text) VALUES(?,?,?)`, stepID, nowMS(), text)
+	return err
+}
+
+// ListStepLog returns the step's log, oldest first.
+func (s *Store) ListStepLog(ctx context.Context, stepID string) ([]StepLog, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT at,text FROM step_logs WHERE step_id=? ORDER BY id`, stepID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []StepLog{}
+	for rows.Next() {
+		var l StepLog
+		if err := rows.Scan(&l.At, &l.Text); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
 // ExtendStepJob pushes back the lease of the step's running job. A run in an environment takes longer than
 // the usual lease, and must not be picked up a second time while it is still going.
 func (s *Store) ExtendStepJob(ctx context.Context, stepID string, until time.Time) error {

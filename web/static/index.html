@@ -464,12 +464,26 @@ function renderGraph() {
     ${s.instructions ? `<h3>指示</h3><div class="text">${esc(s.instructions)}</div>` : ''}
     ${s.error ? `<div class="notice bad">${esc(s.error)}</div>` : ''}
     ${s.result ? `<h3>結果</h3><div class="text">${linkify(s.result)}</div>` : ''}
+    ${stepLog.id === s.id && stepLog.lines.length ? `<details ${s.state === 'running' ? 'open' : ''}><summary>実行ログ（${stepLog.lines.length}行）</summary><pre class="diff" style="white-space:pre-wrap">${esc(stepLog.lines.map(l => time(l.at) + '  ' + l.text).join('\n'))}</pre></details>` : ''}
     ${s.diff ? `<details><summary>変更の差分</summary><pre class="diff">${esc(s.diff)}</pre></details>` : ''}`;
 }
 
 async function loadGraph() {
   graph = await api('GET', '/api/graph' + (graphFilter.all ? '?all=1' : ''));
   renderGraph();
+  await loadStepLog();
+}
+
+// The log of the picked step's run. Fetched apart from the graph, and again whenever the graph changes.
+let stepLog = { id: null, lines: [] };
+async function loadStepLog() {
+  const s = graph.tasks.flatMap(t => t.steps).find(s => s.id === pickedStep);
+  if (!s || s.category !== 'coding') return;
+  const id = s.id, r = await api('GET', `/api/steps/${encodeURIComponent(id)}/log`);
+  if (id !== pickedStep) return;
+  const grew = stepLog.id !== id || stepLog.lines.length !== r.lines.length;
+  stepLog = { id, lines: r.lines };
+  if (grew) renderGraph();
 }
 
 // The two views share the page: the task panes, or the step graph.
@@ -604,7 +618,7 @@ document.addEventListener('click', e => {
   const promote = e.target.closest('[data-promote]');
   if (promote) return act(() => api('POST', `/api/events/${encodeURIComponent(promote.dataset.promote)}/promote`, {}));
   const step = e.target.closest('[data-step]');
-  if (step) { pickedStep = step.dataset.step; return renderGraph(); }
+  if (step) { pickedStep = step.dataset.step; renderGraph(); return loadStepLog().catch(showError); }
   const lane = e.target.closest('[data-open-task]');
   if (lane) { selected = lane.dataset.openTask; renderedKey = ''; return showView('tasks'); }
   const open = e.target.closest('[data-open]');

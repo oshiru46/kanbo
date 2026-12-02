@@ -135,3 +135,64 @@ func TestReminder(t *testing.T) {
 	}
 	check(0)
 }
+
+// A step waiting for a go-ahead is announced once, like a question.
+func TestReminderForWaitingRun(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	fake := &fakeNotifier{}
+	r := &Reminder{Store: st, Notifier: fake, BaseURL: "http://127.0.0.1:8787",
+		Now: func() time.Time { return time.Date(2026, 12, 20, 9, 0, 0, 0, time.Local) }}
+	env, err := st.SaveEnvironment(ctx, store.Environment{Name: "このPC", Kind: store.EnvLocal, MaxParallel: 1, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev, _, err := st.AddEvent(ctx, "", "手動", "自分", "メモを足して", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, _, err := st.CreateTaskFromEvent(ctx, ev.ID, "メモを足す", false, "依頼")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.StartTask(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	root, err := st.BeginRound(ctx, task.ID, []string{ev.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := store.PlanPart{Key: "run", Title: "NOTES.md を足す", Category: store.CategoryCoding, Route: store.Route{EnvID: env.ID}}
+	if err := st.CreatePlan(ctx, root.ID, store.CategoryCoding, []store.PlanPart{part}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := r.Check(ctx); err != nil || n != 0 {
+		t.Fatalf("nothing waits yet: %d %v", n, err)
+	}
+	// The engine claims the step's job and parks the step.
+	for {
+		j, err := st.ClaimJob(ctx, time.Now().Add(time.Second), time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j == nil {
+			t.Fatal("the step's job was not found")
+		}
+		if j.Kind == store.JobStep {
+			if err := st.HoldStep(ctx, j.Ref); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	if n, err := r.Check(ctx); err != nil || n != 1 || !strings.Contains(fake.sent[0], "実行の承認待ち|NOTES.md を足す（このPC）|http://127.0.0.1:8787/#"+task.ID) {
+		t.Fatalf("waiting run: %d %v %v", n, err, fake.sent)
+	}
+	if n, err := r.Check(ctx); err != nil || n != 0 {
+		t.Fatalf("announced once only: %d %v", n, err)
+	}
+}

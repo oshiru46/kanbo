@@ -55,9 +55,9 @@ func (c *ClaudeCLI) Structured(ctx context.Context, req Request) (Response, erro
 	// Run outside any project so no repository files or CLAUDE.md reach the model.
 	if req.WebSearch {
 		// Search only: no page fetching, no files, no commands. Checked by hand against Claude Code 2.1.
-		return c.run(ctx, req, os.TempDir(), "--tools", "WebSearch", "--allowedTools", "WebSearch")
+		return c.run(ctx, req, os.TempDir(), nil, "--tools", "WebSearch", "--allowedTools", "WebSearch")
 	}
-	return c.run(ctx, req, os.TempDir(), "--tools", "")
+	return c.run(ctx, req, os.TempDir(), nil, "--tools", "")
 }
 
 // CodeRequest asks an agent to change the files in Dir and report what it did as structured output.
@@ -67,6 +67,8 @@ type CodeRequest struct {
 	Dir string
 	// AllowShell also lets it run commands. Commands are not confined to Dir.
 	AllowShell bool
+	// Progress, when set, is called while the agent works with short lines saying what it is doing.
+	Progress func(line string)
 }
 
 // Coder is implemented by providers that can change files in a folder.
@@ -82,12 +84,14 @@ func (c *ClaudeCLI) Code(ctx context.Context, req CodeRequest) (Response, error)
 	if req.AllowShell {
 		tools += ",Bash"
 	}
-	return c.run(ctx, req.Request, req.Dir, "--permission-mode", "acceptEdits", "--tools", tools, "--allowedTools", tools)
+	return c.run(ctx, req.Request, req.Dir, req.Progress, "--permission-mode", "acceptEdits", "--tools", tools, "--allowedTools", tools)
 }
 
 func (c *ClaudeCLI) CanCode(string) bool { return true }
 
-func (c *ClaudeCLI) run(ctx context.Context, req Request, dir string, toolArgs ...string) (Response, error) {
+// run starts the CLI and reads its answer. With progress set, the CLI streams what it does as it goes and
+// the answer is the stream's closing line.
+func (c *ClaudeCLI) run(ctx context.Context, req Request, dir string, progress func(string), toolArgs ...string) (Response, error) {
 	f, err := os.CreateTemp("", "kanbo-prompt-*.md")
 	if err != nil {
 		return Response{}, err
@@ -100,13 +104,38 @@ func (c *ClaudeCLI) run(ctx context.Context, req Request, dir string, toolArgs .
 	f.Close()
 
 	args := []string{"-p", "--safe-mode", "--no-session-persistence", "--system-prompt-file", f.Name(),
-		"--json-schema", req.Schema, "--output-format", "json", "--model", req.Model}
+		"--json-schema", req.Schema, "--model", req.Model}
+	if progress == nil {
+		args = append(args, "--output-format", "json")
+	} else {
+		args = append(args, "--output-format", "stream-json", "--verbose")
+	}
 	cmd := exec.CommandContext(ctx, c.Bin, append(args, toolArgs...)...)
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(req.Input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	var stream *lineWriter
+	if progress != nil {
+		stream = &lineWriter{fn: func(line []byte) {
+			var ev struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(line, &ev) == nil && ev.Type == "result" {
+				stdout.Reset()
+				stdout.Write(line)
+				return
+			}
+			for _, l := range progressLines(line, dir) {
+				progress(l)
+			}
+		}}
+		cmd.Stdout = stream
+	}
 	runErr := cmd.Run()
+	if stream != nil {
+		stream.flush()
+	}
 	if ctx.Err() != nil {
 		return Response{}, ctx.Err()
 	}

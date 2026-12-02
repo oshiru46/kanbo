@@ -29,6 +29,9 @@ func (f *fakeCoder) Code(_ context.Context, req llm.CodeRequest) (llm.Response, 
 			return llm.Response{}, err
 		}
 	}
+	if req.Progress != nil {
+		req.Progress("Write NOTES.md")
+	}
 	b, _ := json.Marshal(partReply("NOTES.md を足しました", true))
 	return llm.Response{JSON: b}, nil
 }
@@ -113,6 +116,9 @@ func TestCodingStepRunsAfterApproval(t *testing.T) {
 	}
 	if _, err := os.Stat(coder.calls[0].Dir); !os.IsNotExist(err) {
 		t.Errorf("the worktree was left behind: %v", err)
+	}
+	if log, err := h.st.ListStepLog(ctx, run.ID); err != nil || len(log) != 3 || log[1].Text != "Write NOTES.md" {
+		t.Errorf("run log: %+v %v", log, err)
 	}
 	if steps[2].State != store.StepDone || h.onlyTask().State == store.TaskRunning {
 		t.Errorf("the final step must have answered: %s", stepSummary(steps))

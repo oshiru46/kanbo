@@ -19,6 +19,7 @@ func (s *Server) environmentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/rules/{id}/move", s.moveRule)
 	mux.HandleFunc("PUT /api/steps/{id}/environment", s.setStepEnvironment)
 	mux.HandleFunc("POST /api/steps/{id}/decision", s.decideStep)
+	mux.HandleFunc("GET /api/steps/{id}/log", s.stepLog)
 	mux.HandleFunc("GET /api/route", s.tryRoute)
 }
 
@@ -136,6 +137,16 @@ func (s *Server) decideStep(w http.ResponseWriter, r *http.Request) {
 	}
 	s.changed()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// stepLog returns what happened while a step ran in its environment.
+func (s *Server) stepLog(w http.ResponseWriter, r *http.Request) {
+	lines, err := s.Store.ListStepLog(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"lines": lines})
 }
 
 // tryRoute answers "where would a coding step with this repository and text go?", for checking rules

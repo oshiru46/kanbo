@@ -138,6 +138,14 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any)
 	if existed {
 		add = []string{"worktree", "add", wt, branch}
 	}
+	// What happens during the run is kept as a log the human can follow while it is going.
+	say := func(line string) {
+		if err := e.Store.AppendStepLog(bg, st.ID, line); err != nil {
+			slog.Warn("step log", "err", err)
+		}
+		e.OnChange()
+	}
+	say("作業用フォルダを用意します（ブランチ " + branch + "）")
 	if _, err := git(ctx, t.root, add...); err != nil {
 		return fail("作業用のフォルダを用意できませんでした（" + err.Error() + "）")
 	}
@@ -166,7 +174,7 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any)
 	}
 	err = e.traced(ctx, "run", "", st.TaskID, t.agent, input, &out, e.CodeTimeout, func(ctx context.Context, in string) (llm.Response, error) {
 		return e.Coder.Code(ctx, llm.CodeRequest{Request: llm.Request{System: codePrompt, Input: in, Schema: partSchema, Model: t.agent},
-			Dir: wt, AllowShell: t.env.AllowShell})
+			Dir: wt, AllowShell: t.env.AllowShell, Progress: say})
 	})
 	if err != nil {
 		return err
@@ -175,6 +183,7 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any)
 	// Commit whatever was changed, also when the agent says it did not reach the goal: nothing is lost.
 	// The commit is not signed and runs no hooks; both belong to the user taking the branch in.
 	note := "ファイルの変更はありませんでした。"
+	say("エージェントの作業が終わりました。変更を記録します")
 	if _, err := git(bg, wt, "add", "-A"); err != nil {
 		keep = true
 		return fail("変更を記録できませんでした（" + err.Error() + "）。変更は " + wt + " に残しています")

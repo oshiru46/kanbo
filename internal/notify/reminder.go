@@ -68,9 +68,18 @@ func (r *Reminder) Check(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// A step waiting for a go-ahead holds its task up, so it is announced like a question.
+	waiting, err := r.Store.ListWaitingSteps(ctx)
+	if err != nil {
+		return 0, err
+	}
+	runs := map[string][]note{}
+	for _, w := range waiting {
+		runs[w.TaskID] = append(runs[w.TaskID], note{"run:" + w.ID, "Kanbo：実行の承認待ち", w.Title + "（" + w.EnvName + "）", w.TaskID})
+	}
 	sent := 0
 	for _, t := range tasks {
-		for _, n := range notesFor(t, now) {
+		for _, n := range append(runs[t.ID], notesFor(t, now)...) {
 			claimed, err := r.Store.ClaimNotification(ctx, n.key, n.taskID, n.title+"："+n.body)
 			if err != nil {
 				return sent, err
