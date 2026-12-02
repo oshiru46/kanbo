@@ -120,7 +120,7 @@ func TestInvalidExistingTaskBecomesNewTask(t *testing.T) {
 
 	// The first task is approved while triage of a third message is choosing it.
 	h.llm.replies[0] = func(req llm.Request) any {
-		if err := h.st.ApproveTask(ctx, first.ID, ""); err != nil {
+		if err := h.st.ApproveTask(ctx, first.ID, "", false); err != nil {
 			t.Error(err)
 		}
 		return m{"decision": "existing_task", "task_id": first.ID, "needs_reply": false, "title": "", "reason": "同じ用件"}

@@ -71,6 +71,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}", s.task)
 	mux.HandleFunc("POST /api/tasks/{id}/reply", s.reply)
 	mux.HandleFunc("POST /api/tasks/{id}/approve", s.approve)
+	mux.HandleFunc("POST /api/tasks/{id}/complete", s.complete)
+	mux.HandleFunc("PUT /api/tasks/{id}/due", s.setDue)
 	mux.HandleFunc("POST /api/tasks/{id}/split", s.split)
 	mux.HandleFunc("POST /api/tasks/{id}/merge", s.merge)
 	mux.HandleFunc("GET /api/search", s.search)
@@ -119,6 +121,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		status = http.StatusNotFound
 	case errors.Is(err, store.ErrBadState):
 		status = http.StatusConflict
+	case errors.Is(err, store.ErrBadInput):
+		status = http.StatusBadRequest
 	}
 	if status == http.StatusInternalServerError {
 		slog.Error("request failed", "err", err)
@@ -254,11 +258,39 @@ func (s *Server) reply(w http.ResponseWriter, r *http.Request) {
 func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Draft string `json:"draft"`
+		// KeepOpen leaves the task on the list as the human's own to-do instead of finishing it.
+		KeepOpen bool `json:"keep_open"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if err := s.Store.ApproveTask(r.Context(), r.PathValue("id"), in.Draft); err != nil {
+	if err := s.Store.ApproveTask(r.Context(), r.PathValue("id"), in.Draft, in.KeepOpen); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.changed()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// complete finishes a to-do the human has done.
+func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
+	if err := s.Store.CompleteTask(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.changed()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// setDue sets, confirms or clears (empty) the task's date on the human's behalf.
+func (s *Server) setDue(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Due string `json:"due"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if err := s.Store.SetDue(r.Context(), r.PathValue("id"), strings.TrimSpace(in.Due)); err != nil {
 		writeErr(w, err)
 		return
 	}

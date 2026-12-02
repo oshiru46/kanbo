@@ -161,7 +161,7 @@ func TestRelatedOpenTasks(t *testing.T) {
 	if err := st.SaveWorkResult(ctx, other.ID, WorkResult{}, []string{src.Sources[0].ID}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ApproveTask(ctx, other.ID, ""); err != nil {
+	if err := st.ApproveTask(ctx, other.ID, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := ids("鈴木", "忘年会の出欠、変更できますか"); len(got) != 0 {

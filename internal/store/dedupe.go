@@ -38,11 +38,11 @@ func sourcesChanged(ctx context.Context, tx *sql.Tx, t Task, now int64) error {
 		return err
 	}
 	switch t.State {
-	case TaskWaitingHuman, TaskAwaitingApproval, TaskFailed:
+	case TaskWaitingHuman, TaskAwaitingApproval, TaskTodo, TaskFailed:
 		if _, err := transition(ctx, tx, t.ID, TaskTriaged); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET question='' WHERE id=?`, t.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET question='', question_options='' WHERE id=?`, t.ID); err != nil {
 			return err
 		}
 		return enqueue(ctx, tx, JobWork, t.ID, now)

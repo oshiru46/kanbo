@@ -47,7 +47,7 @@ func TestWorkIsShownApprovedPastTasks(t *testing.T) {
 		t.Fatalf("first task has no past: %+v", got.PastTasks)
 	}
 	// The human edits the draft before approving; the edited text is what gets reused.
-	if err := h.st.ApproveTask(ctx, h.onlyTask().ID, "人間が直して承認した返信"); err != nil {
+	if err := h.st.ApproveTask(ctx, h.onlyTask().ID, "人間が直して承認した返信", false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -97,5 +97,21 @@ func TestWorkRetitlesTask(t *testing.T) {
 	}
 	if hits, err := h.st.Search(ctx, "木曜午前", 10); err != nil || len(hits) != 1 || hits[0].State != store.TaskAwaitingApproval {
 		t.Fatalf("search by new title: %+v %v", hits, err)
+	}
+}
+
+// The short answer is stored separately from the research behind it, and is searchable.
+func TestSummaryIsStored(t *testing.T) {
+	out := workOut("根拠と場合分けの長い説明", "", "")
+	out["summary"] = "  寄付の締め切りは12月31日です。  "
+	h := newHarness(t, triageTask("ふるさと納税の対応"), out)
+	h.add("ふるさと納税の対応をお願いします")
+	h.drain()
+	task := h.onlyTask()
+	if task.Summary != "寄付の締め切りは12月31日です。" || task.Research != "根拠と場合分けの長い説明" {
+		t.Fatalf("task: %+v", task)
+	}
+	if hits, err := h.st.Search(context.Background(), "締め切りは12月31日", 10); err != nil || len(hits) != 1 {
+		t.Fatalf("search by summary: %+v %v", hits, err)
 	}
 }

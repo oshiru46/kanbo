@@ -220,3 +220,47 @@ func TestSearchSplitMerge(t *testing.T) {
 		t.Errorf("want 2 tasks after split, got %d", len(tasks))
 	}
 }
+
+func TestDueAndTodoEndpoints(t *testing.T) {
+	st, h := newTestServer(t)
+	ctx := context.Background()
+	ev, _, _ := st.AddEvent(ctx, "", "手動", "自分", "確定申告の準備", "")
+	task, _, err := st.CreateTaskFromEvent(ctx, ev.ID, "確定申告の準備", false, "依頼")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/tasks/" + task.ID
+	code := func(method, path, body string) int { return do(h, method, path, body, jsonCT).Code }
+
+	if got := code("PUT", base+"/due", `{"due":"3月15日"}`); got != http.StatusBadRequest {
+		t.Errorf("bad date: %d, want 400", got)
+	}
+	if got := code("PUT", base+"/due", `{"due":"2027-03-08"}`); got != http.StatusOK {
+		t.Errorf("set due: %d", got)
+	}
+	if got := code("PUT", "/api/tasks/nope/due", `{"due":""}`); got != http.StatusNotFound {
+		t.Errorf("due of unknown task: %d, want 404", got)
+	}
+	if got := code("POST", base+"/complete", `{}`); got != http.StatusConflict {
+		t.Errorf("complete a task the secretary has not finished: %d, want 409", got)
+	}
+	if err := st.StartTask(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveWorkResult(ctx, task.ID, store.WorkResult{Research: "ok", Due: "2027-03-01", UserAction: true}, []string{ev.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if got := code("POST", base+"/approve", `{"draft":"","keep_open":true}`); got != http.StatusOK {
+		t.Fatalf("approve and keep: %d", got)
+	}
+	got, _ := st.GetTask(ctx, task.ID)
+	if got.State != store.TaskTodo || got.Due != "2027-03-08" || got.DueTentative || !got.UserAction {
+		t.Fatalf("task: %+v", got)
+	}
+	if got := code("POST", base+"/complete", `{}`); got != http.StatusOK {
+		t.Errorf("complete: %d", got)
+	}
+	if got := code("POST", base+"/complete", `{}`); got != http.StatusConflict {
+		t.Errorf("complete twice: %d, want 409", got)
+	}
+}

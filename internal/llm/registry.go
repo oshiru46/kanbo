@@ -89,6 +89,18 @@ func (r *Registry) Structured(ctx context.Context, req Request) (Response, error
 	return e.backend.Structured(ctx, req)
 }
 
+// CanSearch reports whether the agent named by spec can search the web. Codex cannot: its CLI offers no
+// switch for it in non-interactive mode.
+func (r *Registry) CanSearch(spec string) bool {
+	id, model := ParseSpec(spec)
+	e, ok := r.find(id)
+	if !ok || e.backend == nil {
+		return false
+	}
+	s, ok := e.backend.(Searcher)
+	return ok && s.CanSearch(model)
+}
+
 // Status asks every installed CLI for its login state. It spawns processes, so call it on demand only.
 func (r *Registry) Status(ctx context.Context) []Status {
 	out := make([]Status, 0, len(r.entries))

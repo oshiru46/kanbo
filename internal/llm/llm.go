@@ -18,6 +18,14 @@ type Request struct {
 	Input  string
 	Schema string
 	Model  string
+	// WebSearch lets the model search the web while answering. It is the only tool ever granted, and the caller
+	// must only set it for input the user wrote themselves. A backend that cannot search ignores it (see CanSearch).
+	WebSearch bool
+}
+
+// Searcher is implemented by providers that can tell whether an agent spec honours Request.WebSearch.
+type Searcher interface {
+	CanSearch(spec string) bool
 }
 
 type Response struct {
@@ -55,9 +63,15 @@ func (c *ClaudeCLI) Structured(ctx context.Context, req Request) (Response, erro
 	}
 	f.Close()
 
-	cmd := exec.CommandContext(ctx, c.Bin, "-p", "--safe-mode", "--no-session-persistence",
-		"--system-prompt-file", f.Name(), "--tools", "", "--json-schema", req.Schema,
-		"--output-format", "json", "--model", req.Model)
+	args := []string{"-p", "--safe-mode", "--no-session-persistence", "--system-prompt-file", f.Name(),
+		"--json-schema", req.Schema, "--output-format", "json", "--model", req.Model}
+	if req.WebSearch {
+		// Search only: no page fetching, no files, no commands. Checked by hand against Claude Code 2.1.
+		args = append(args, "--tools", "WebSearch", "--allowedTools", "WebSearch")
+	} else {
+		args = append(args, "--tools", "")
+	}
+	cmd := exec.CommandContext(ctx, c.Bin, args...)
 	// Run outside any project so no repository files or CLAUDE.md reach the model.
 	cmd.Dir = os.TempDir()
 	cmd.Stdin = strings.NewReader(req.Input)
@@ -89,6 +103,9 @@ func (c *ClaudeCLI) Structured(ctx context.Context, req Request) (Response, erro
 	}
 	return resp, nil
 }
+
+// CanSearch reports that the Claude CLI honours Request.WebSearch for every model.
+func (c *ClaudeCLI) CanSearch(string) bool { return true }
 
 // Status runs `claude auth status` and reads only the login flag and plan, never the account identity.
 func (c *ClaudeCLI) Status(ctx context.Context) (bool, string) {

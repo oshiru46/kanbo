@@ -22,7 +22,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 button,select{background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:6px 10px;cursor:pointer}
 button:hover{border-color:var(--accent)}button:disabled{opacity:.45;cursor:default}
 .primary{background:var(--accent);color:var(--bg);font-weight:700;border:0}
-textarea,input[type=text],input[type=search]{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;width:100%}
+textarea,input[type=text],input[type=search],input[type=date]{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;width:100%}
 textarea{min-height:90px;resize:vertical}
 form{display:grid;gap:8px;margin-bottom:18px}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -32,7 +32,9 @@ form{display:grid;gap:8px;margin-bottom:18px}
 .pill{font-size:11px;border:1px solid var(--line);border-radius:20px;padding:1px 8px;color:var(--muted);white-space:nowrap}
 .pill.go{color:var(--green);border-color:var(--green)}.pill.wait{color:var(--warn);border-color:var(--warn)}.pill.bad{color:var(--bad);border-color:var(--bad)}.pill.run{color:var(--accent);border-color:var(--accent)}
 .notice{border-left:2px solid var(--accent);padding:8px 12px;background:var(--panel);margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}
-.notice.warn{border-color:var(--warn)}.notice.bad{border-color:var(--bad)}
+.notice.warn{border-color:var(--warn)}.notice.ask{white-space:normal;font-size:15px}
+.notice.say{border-color:var(--green);font-size:15px;margin:14px 0}
+.folds{margin-top:22px}.folds summary{color:var(--muted)}.foldbody{margin-top:8px}.notice.bad{border-color:var(--bad)}
 .text{white-space:pre-wrap;overflow-wrap:anywhere}
 details{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px;background:var(--panel)}
 summary{cursor:pointer}
@@ -43,6 +45,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 ui-monospace,monos
 .settings[hidden]{display:none}
 .field{display:flex;align-items:center;gap:8px;margin-bottom:8px}.field select{flex:1;min-width:0}
 .agent{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+a{color:var(--accent);overflow-wrap:anywhere}
 code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:1px 5px}
 @media(max-width:980px){.settings{grid-template-columns:1fr}}
 @media(max-width:980px){body{height:auto}.shell{grid-template-columns:1fr}.pane{border-right:0;border-bottom:1px solid var(--line);overflow:visible}}
@@ -51,9 +54,10 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
 <body>
 <header>
   <div class="brand"><span>✳</span> Kanbo</div>
-  <span class="muted">段階2（途中） · 重複の統合と検索</span>
+  <span class="muted">段階2（途中） · 期限とリマインド</span>
   <div class="spacer"></div>
   <span id="err"></span>
+  <button id="notify" hidden>期限の通知を許可</button>
   <button id="settingsBtn" aria-expanded="false" aria-controls="settings">エージェント設定</button>
   <span class="pill" id="conn">接続中…</span>
 </header>
@@ -75,12 +79,13 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
     <h2>秘書に渡す</h2>
     <form id="form">
       <div class="row">
-        <select id="channel" aria-label="経路"><option>手動</option><option>メール</option><option>Teams</option></select>
+        <select id="channel" aria-label="経路"><option value="手動">自分の依頼</option><option>メール</option><option>Teams</option></select>
         <input type="text" id="from" placeholder="送信者（空欄なら自分）" style="flex:1;width:auto" aria-label="送信者">
       </div>
       <textarea id="text" placeholder="依頼や、届いたメッセージを貼り付ける…" required aria-label="本文"></textarea>
       <label class="field" style="margin:0">担当 <select id="agent" data-agent-select="default"></select></label>
       <button class="primary" type="submit">渡す</button>
+      <small>秘書がウェブ検索を使うのは、経路が「自分の依頼」で送信者が空欄のときだけです。人から届いた文面を貼るときは、経路か送信者を指定してください。</small>
     </form>
     <h2>受信</h2>
     <div id="events"></div>
@@ -99,7 +104,7 @@ const time = ms => new Date(ms).toLocaleString('ja-JP', {month:'numeric', day:'n
 
 const TASK_STATE = {
   triaged: ['順番待ち', 'run'], running: ['秘書が作業中', 'run'], waiting_human: ['回答待ち', 'wait'],
-  awaiting_approval: ['確認待ち', 'wait'], done: ['完了', 'go'], failed: ['失敗', 'bad'],
+  awaiting_approval: ['確認待ち', 'wait'], todo: ['自分の作業待ち', 'wait'], done: ['完了', 'go'], failed: ['失敗', 'bad'],
 };
 const EVENT_STATE = { received: ['分類中', 'run'], task: ['タスク化', 'go'], no_task: ['タスク化しない', ''], error: ['分類失敗', 'bad'] };
 const TRACE_KIND = { triage: '受信の分類', work: '調査と返信案', human_override: '人間による上書き' };
@@ -166,13 +171,19 @@ function renderLists() {
       </div>`).join('') || '<div class="empty">見つかりませんでした。</div>';
     return;
   }
-  const order = { waiting_human: 0, awaiting_approval: 0, failed: 1, running: 2, triaged: 2, done: 3 };
-  const tasks = [...state.tasks].sort((a, b) => (order[a.state] - order[b.state]) || (b.created_at - a.created_at));
-  $('#tasks').innerHTML = tasks.map(t => `
+  const order = { waiting_human: 0, awaiting_approval: 0, failed: 1, todo: 2, running: 3, triaged: 3, done: 4 };
+  const byDue = (a, b) => (a.due || '9999').localeCompare(b.due || '9999');
+  const card = t => `
     <div class="item click ${t.id === selected ? 'selected' : ''}" data-open="${esc(t.id)}">
-      <div class="row">${pill(TASK_STATE[t.state] || [t.state, ''])}${t.agent ? `<span class="pill">${esc(specLabel(t.agent))}</span>` : ''}<div class="spacer"></div><small>${time(t.created_at)}</small></div>
+      <div class="row">${pill(TASK_STATE[t.state] || [t.state, ''])}${t.agent ? `<span class="pill">${esc(specLabel(t.agent))}</span>` : ''}${duePill(t)}<div class="spacer"></div><small>${time(t.created_at)}</small></div>
       <div>${esc(t.title)}</div>
-    </div>`).join('') || '<div class="empty">タスクはありません。</div>';
+      ${t.state === 'waiting_human' && t.question ? `<small class="body">質問：${esc(t.question)}</small>` : t.summary && t.state !== 'done' ? `<small class="body">${esc(t.summary)}</small>` : ''}
+    </div>`;
+  // Unfinished tasks whose date is within a week come first, soonest first: this is the reminder.
+  const soon = state.tasks.filter(t => t.state !== 'done' && t.due && daysUntil(t.due) <= SOON_DAYS).sort(byDue);
+  const rest = state.tasks.filter(t => !soon.includes(t)).sort((a, b) => (order[a.state] - order[b.state]) || byDue(a, b) || (b.created_at - a.created_at));
+  $('#tasks').innerHTML = (soon.length ? `<h2>期限が近い（${SOON_DAYS}日以内）</h2>${soon.map(card).join('')}<h2 style="margin-top:18px">そのほか</h2>` : '')
+    + (rest.map(card).join('') || (soon.length ? '' : '<div class="empty">タスクはありません。</div>'));
 }
 
 // Agent picker shown next to the re-run buttons. "keep" sends no change; "" returns the task to the default.
@@ -187,6 +198,50 @@ function rerunBody(text) {
   return sel && sel.value !== KEEP ? { text, agent: sel.value } : { text };
 }
 
+// ---- dates ----
+const SOON_DAYS = 7;
+const today = () => new Date().toLocaleDateString('sv');   // local YYYY-MM-DD
+const daysUntil = due => Math.round((Date.parse(due + 'T00:00') - Date.parse(today() + 'T00:00')) / 86400000);
+const shortDate = d => { const [, m, day] = d.split('-'); return Number(m) + '/' + Number(day); };
+// How urgent a date is: [text, pill class, notification step].
+function urgency(due) {
+  const n = daysUntil(due);
+  if (n < 0) return [`${-n}日超過`, 'bad', 'over'];
+  if (n === 0) return ['今日', 'bad', 'today'];
+  if (n <= 3) return [`あと${n}日`, 'wait', 'soon'];
+  return [`あと${n}日`, '', null];
+}
+function duePill(t) {
+  if (!t.due || t.state === 'done') return '';
+  const [text, cls] = urgency(t.due);
+  return `<span class="pill ${cls}">期限 ${shortDate(t.due)}${t.due_tentative ? '（仮）' : ''} · ${text}</span>`;
+}
+// Desktop notifications for dates that came close. Each task is announced once per date and urgency step.
+function notifyDue() {
+  if (!('Notification' in window)) return;
+  $('#notify').hidden = Notification.permission !== 'default';
+  if (Notification.permission !== 'granted') return;
+  const once = (key, title, body) => {
+    if (localStorage.getItem(key)) return;
+    localStorage.setItem(key, '1');
+    new Notification(title, { body, tag: key });
+  };
+  for (const t of state.tasks) {
+    const asking = t.state === 'waiting_human' && t.question;
+    // A new question is announced right away...
+    if (asking) once(`kanbo-asked:${t.id}:${t.updated_at}`, 'Kanbo：秘書から質問', `${t.question}（${t.title}）`);
+    if (!t.due || t.state === 'done') continue;
+    const [text, , step] = urgency(t.due);
+    if (!step) continue;
+    // ...and again when the date comes close while it is still unanswered.
+    const key = `kanbo-notified:${t.id}:${t.due}:${step}:${asking ? 'ask' : ''}`;
+    if (asking) once(key, 'Kanbo：未回答の質問があります', `${t.question}（期限 ${shortDate(t.due)} · ${text}）`);
+    else once(key, 'Kanbo：期限が近いタスク', `${t.title}（期限 ${shortDate(t.due)} · ${text}）`);
+  }
+}
+
+// Escapes text and turns the http(s) addresses in it into links (the secretary cites the pages it searched).
+const linkify = text => esc(text).replace(/https?:\/\/[^\s<>"')\]（）「」、。]+/g, u => `<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`);
 const pretty = json => { try { return JSON.stringify(JSON.parse(json), null, 2); } catch { return json; } };
 // How many finished tasks / open candidates the secretary was shown for this decision.
 function past(tr) {
@@ -198,53 +253,78 @@ function past(tr) {
   return '';
 }
 
+// The two ways to accept the secretary's work. Which one is the main button follows the secretary's own
+// judgement of whether something is left for the human to do.
+function approveButtons(t, doneLabel) {
+  const done = cls => `<button class="${cls}" data-approve>${doneLabel}</button>`;
+  const keep = cls => `<button class="${cls}" data-approve data-keep>確認して、やることに残す</button>`;
+  return t.user_action ? keep('primary') + done('') : done('primary') + keep('');
+}
+
+// The detail pane shows, in order: what the secretary says (one short answer or one question), what the human
+// can do about it, and then everything else folded away — the research behind the answer, the original
+// messages, the conversation, the decision traces. The folded parts are for when the human wants to check.
 function renderDetail(d) {
   const t = d.task;
+  const fold = (label, body) => body ? `<details><summary>${label}</summary><div class="foldbody">${body}</div></details>` : '';
   let h = `<div class="row"><h1>${esc(t.title)}</h1><div class="spacer"></div>${t.agent ? `<span class="pill">${esc(specLabel(t.agent))}</span>` : ''}${pill(TASK_STATE[t.state] || [t.state, ''])}</div>`;
+  if (duePill(t)) h += `<div class="row">${duePill(t)}</div>`;
+
+  // ---- what the secretary says ----
+  if (t.state === 'waiting_human') {
+    h += `<div class="notice warn ask"><b>${esc(t.question)}</b>
+      <div class="row" style="margin-top:8px">${t.question_options.map(o => `<button data-quick="${esc(o)}">${esc(o)}</button>`).join('')}</div>
+      <div class="row" style="margin-top:8px"><input type="text" id="answer" placeholder="ほかの答えを書く…" style="flex:1;width:auto" aria-label="回答"><button class="primary" data-answer>回答</button></div></div>`;
+  } else if (t.state === 'triaged' || t.state === 'running') {
+    h += `<div class="notice">秘書が作業しています。</div>`;
+  } else if (t.state === 'failed') {
+    h += `<div class="notice bad">実行に失敗しました：${esc(t.last_error)}</div><div class="row"><button data-retry>もう一度実行する</button>${reagent(t)}</div>`;
+  } else if (t.summary) {
+    h += `<div class="notice say">${esc(t.summary)}</div>`;
+  }
+
+  // ---- what the human does ----
+  if (t.state === 'awaiting_approval') {
+    if (t.draft) h += `<h3>返信案</h3><textarea id="draft" style="min-height:180px">${esc(t.draft)}</textarea>`;
+    h += `<div class="row" style="margin-top:8px">${approveButtons(t, t.draft ? '返信案を承認して完了' : '確認して完了')}${t.draft ? '<small>承認しても送信はされません。</small>' : ''}</div>`;
+  }
+  if (t.state === 'todo') h += `<div class="row"><button class="primary" data-complete>完了にする</button><small>あなたの作業待ちです。</small></div>`;
+
+  // ---- everything else, folded ----
+  h += `<div class="folds">`;
+  h += fold('詳しく見る（秘書の調査結果）', t.research ? `<div class="text">${linkify(t.research)}</div>` : '');
+  if ((t.state === 'todo' || t.state === 'done') && t.draft) h += fold('承認した返信案', `<div class="text">${esc(t.draft)}</div>`);
+  if (t.state === 'awaiting_approval' || t.state === 'todo') {
+    h += fold('秘書に指示する（やり直し・追加の依頼）', `<textarea id="answer" placeholder="例：もっと短く。必要な書類を一覧にして。"></textarea>
+      <div class="row" style="margin-top:8px"><button data-answer>指示する</button>${reagent(t)}</div>`);
+  }
+  if (t.state === 'waiting_human') h += fold('担当を変える', `<div class="row">${reagent(t)}<small>回答するときに反映されます。</small></div>`);
+  if (t.state !== 'done') {
+    const why = t.due && t.due_tentative
+      ? `<div class="text">秘書が仮に設定した期限です。${t.state === 'waiting_human' ? '質問の答えによって変わることがあります。' : ''}${esc(t.due_reason)}${t.deadline ? `\n本来の期限：${esc(t.deadline)}` : ''}</div>`
+      : t.deadline ? `<small>秘書が調べた本来の期限：${esc(t.deadline)}</small>` : '';
+    h += fold(t.due ? '期限を変える' : '期限を付ける', `${why}<div class="row" style="margin-top:8px"><input type="date" id="due" value="${esc(t.due)}" aria-label="期限" style="width:auto">
+      <button data-due-save>${t.due && t.due_tentative ? 'この期限で確定' : '期限を保存'}</button>${t.due ? '<button data-due-clear>期限を外す</button>' : ''}</div>`);
+  }
   // With several messages, each can be split off again: that is how a wrong merge by the secretary is undone.
   const many = d.sources.length > 1;
-  h += `<h3>元のメッセージ${many ? `（${d.sources.length}件）` : ''}</h3>` + d.sources.map(s => `<div class="notice"><small>${esc(s.channel)} · ${esc(s.from)} · ${time(s.received_at)}</small>\n${esc(s.text)}${
-    many ? `\n<button data-split="${esc(s.id)}">別のタスクに分ける</button>` : ''}</div>`).join('');
+  h += fold(`元のメッセージ${many ? `（${d.sources.length}件）` : ''}`, d.sources.map(s => `<div class="notice"><small>${esc(s.channel)} · ${esc(s.from)} · ${time(s.received_at)}</small>\n${esc(s.text)}${
+    many ? `\n<button data-split="${esc(s.id)}">別のタスクに分ける</button>` : ''}</div>`).join(''));
   const others = state.tasks.filter(o => o.id !== t.id && o.state !== 'done');
   if (t.state !== 'done' && others.length) {
-    h += `<details><summary>同じ用件のタスクがほかにある</summary><div class="row" style="margin-top:8px">
+    h += fold('同じ用件のタスクがほかにある', `<div class="row">
       <select id="mergeInto" aria-label="統合先" style="flex:1;min-width:0">${others.map(o => `<option value="${esc(o.id)}">${esc(o.title)}</option>`).join('')}</select>
       <button data-merge>このタスクを選んだタスクに統合</button></div>
-      <small>元のメッセージとやり取りを統合先へ移し、秘書がまとめて調べ直します。このタスクはなくなります。</small></details>`;
+      <small>元のメッセージとやり取りを統合先へ移し、秘書がまとめて調べ直します。このタスクはなくなります。</small>`);
   }
-
-  if (t.state === 'triaged' || t.state === 'running') h += `<div class="notice">秘書が作業しています。終わるとここに結果が表示されます。</div>`;
-  if (t.state === 'failed') h += `<div class="notice bad">実行に失敗しました：${esc(t.last_error)}</div><div class="row"><button data-retry>もう一度実行する</button>${reagent(t)}</div>`;
-  if (t.research) h += `<h3>秘書の調査結果</h3><div class="text">${esc(t.research)}</div>`;
-
-  if (t.state === 'waiting_human') {
-    h += `<h3>秘書からの質問</h3><div class="notice warn">${esc(t.question)}</div>
-      <textarea id="answer" placeholder="回答を書く…"></textarea><div class="row" style="margin-top:8px"><button class="primary" data-answer>回答して再開</button>${reagent(t)}</div>`;
-  }
-  if (t.state === 'awaiting_approval') {
-    if (t.draft) {
-      h += `<h3>返信案</h3><textarea id="draft" style="min-height:180px">${esc(t.draft)}</textarea>
-        <div class="row" style="margin-top:8px"><button class="primary" data-approve>返信案を承認して完了</button><small>承認しても送信はされません。</small></div>`;
-    } else {
-      h += `<div class="row" style="margin-top:12px"><button class="primary" data-approve>確認して完了</button></div>`;
-    }
-    h += `<h3>やり直しを指示</h3><textarea id="answer" placeholder="例：もっと短く。候補日は火曜と木曜で。"></textarea>
-      <div class="row" style="margin-top:8px"><button data-answer>指示してやり直す</button>${reagent(t)}</div>`;
-  }
-  if (t.state === 'done' && t.draft) h += `<h3>承認した返信案</h3><div class="notice text">${esc(t.draft)}</div>`;
-
-  if (d.messages.length) {
-    h += `<h3>やり取り</h3>` + d.messages.map(m => `<div class="notice ${m.who === 'human' ? '' : 'warn'}"><small>${m.who === 'human' ? 'あなた' : '秘書'} · ${time(m.at)}</small>\n${esc(m.text)}</div>`).join('');
-  }
-  if (d.traces.length) {
-    h += `<h3>判断の記録</h3>` + d.traces.map(tr => {
-      const out = pretty(tr.output);
-      const meta = [tr.model, tr.duration_ms ? (tr.duration_ms / 1000).toFixed(1) + '秒' : '', tr.cost_usd ? '$' + tr.cost_usd.toFixed(4) : ''].filter(Boolean).join(' · ');
-      return `<details><summary>${esc(TRACE_KIND[tr.kind] || tr.kind)} <small>${time(tr.at)}${meta ? ' · ' + esc(meta) : ''}</small>${tr.error ? ' <span class="pill bad">失敗</span>' : ''}</summary>
-        ${tr.error ? `<pre>エラー：${esc(tr.error)}</pre>` : ''}<pre>${esc(out)}</pre>
-        ${tr.input ? `<details><summary><small>秘書に渡した情報${past(tr)}</small></summary><pre>${esc(pretty(tr.input))}</pre></details>` : ''}</details>`;
-    }).join('');
-  }
+  h += fold('やり取り', d.messages.map(m => `<div class="notice ${m.who === 'human' ? '' : 'warn'}"><small>${m.who === 'human' ? 'あなた' : '秘書'} · ${time(m.at)}</small>\n${esc(m.text)}</div>`).join(''));
+  h += fold('判断の記録', d.traces.map(tr => {
+    const meta = [tr.model, tr.duration_ms ? (tr.duration_ms / 1000).toFixed(1) + '秒' : '', tr.cost_usd ? '$' + tr.cost_usd.toFixed(4) : ''].filter(Boolean).join(' · ');
+    return `<details><summary>${esc(TRACE_KIND[tr.kind] || tr.kind)} <small>${time(tr.at)}${meta ? ' · ' + esc(meta) : ''}</small>${tr.error ? ' <span class="pill bad">失敗</span>' : ''}</summary>
+      ${tr.error ? `<pre>エラー：${esc(tr.error)}</pre>` : ''}<pre>${esc(pretty(tr.output))}</pre>
+      ${tr.input ? `<details><summary><small>秘書に渡した情報${past(tr)}</small></summary><pre>${esc(pretty(tr.input))}</pre></details>` : ''}</details>`;
+  }).join(''));
+  h += `</div>`;
   $('#detail').innerHTML = h;
 }
 
@@ -254,10 +334,11 @@ async function refresh() {
   if (q !== query) return;   // the search text changed while waiting; a newer refresh is on its way
   state = st; hits = found.hits;
   renderLists();
+  notifyDue();
   if (!selected) return;
   let d;
   try { d = await api('GET', '/api/tasks/' + encodeURIComponent(selected)); } catch { return; }
-  const key = [d.task.id, d.task.state, d.task.updated_at, d.traces.length, d.messages.length, d.sources.length, state.tasks.length].join('|');
+  const key = [d.task.id, d.task.state, d.task.updated_at, d.task.due, d.task.due_tentative, today(), d.traces.length, d.messages.length, d.sources.length, state.tasks.length].join('|');
   if (key !== renderedKey) { renderedKey = key; renderDetail(d); }
 }
 
@@ -275,7 +356,13 @@ document.addEventListener('click', e => {
     await api('POST', base + '/merge', { into });
     selected = into; history.replaceState(null, '', '#' + encodeURIComponent(into)); renderedKey = '';
   });
-  if (e.target.closest('[data-approve]')) return act(() => api('POST', base + '/approve', { draft: $('#draft') ? $('#draft').value : '' }));
+  const approve = e.target.closest('[data-approve]');
+  if (approve) return act(() => api('POST', base + '/approve', { draft: $('#draft') ? $('#draft').value : '', keep_open: 'keep' in approve.dataset }));
+  if (e.target.closest('[data-complete]')) return act(() => api('POST', base + '/complete', {}));
+  if (e.target.closest('[data-due-save]')) return act(() => api('PUT', base + '/due', { due: $('#due').value }));
+  if (e.target.closest('[data-due-clear]')) return act(() => api('PUT', base + '/due', { due: '' }));
+  const quick = e.target.closest('[data-quick]');
+  if (quick) return act(() => api('POST', base + '/reply', rerunBody(quick.dataset.quick)));
   if (e.target.closest('[data-retry]')) return act(() => api('POST', base + '/reply', rerunBody('')));
   if (e.target.closest('[data-answer]')) {
     const text = $('#answer').value.trim();
@@ -312,6 +399,10 @@ $('#form').addEventListener('submit', e => {
 // Surface unexpected script failures instead of leaving a silently half-rendered page.
 window.addEventListener('error', e => showError(e.error || new Error(e.message)));
 window.addEventListener('unhandledrejection', e => showError(e.reason instanceof Error ? e.reason : new Error(String(e.reason))));
+
+$('#notify').addEventListener('click', () => Notification.requestPermission().then(notifyDue));
+// Dates move even when nothing else changes: look again every ten minutes.
+setInterval(() => refresh().catch(showError), 10 * 60 * 1000);
 
 loadMeta().then(() => refresh()).catch(showError);
 

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -19,6 +20,7 @@ import (
 var (
 	ErrNotFound = errors.New("not found")
 	ErrBadState = errors.New("operation not allowed in the current state")
+	ErrBadInput = errors.New("invalid input")
 )
 
 // Task states. Transitions are validated against allowedTransitions.
@@ -27,8 +29,10 @@ const (
 	TaskRunning          = "running"
 	TaskWaitingHuman     = "waiting_human"
 	TaskAwaitingApproval = "awaiting_approval"
-	TaskDone             = "done"
-	TaskFailed           = "failed"
+	// TaskTodo: the human confirmed the secretary's work, and what remains is for the human to do.
+	TaskTodo   = "todo"
+	TaskDone   = "done"
+	TaskFailed = "failed"
 )
 
 // Event states.
@@ -48,7 +52,8 @@ var allowedTransitions = map[string][]string{
 	TaskTriaged:          {TaskRunning},
 	TaskRunning:          {TaskRunning, TaskTriaged, TaskWaitingHuman, TaskAwaitingApproval, TaskFailed},
 	TaskWaitingHuman:     {TaskTriaged},
-	TaskAwaitingApproval: {TaskTriaged, TaskDone},
+	TaskAwaitingApproval: {TaskTriaged, TaskTodo, TaskDone},
+	TaskTodo:             {TaskTriaged, TaskDone},
 	TaskFailed:           {TaskTriaged},
 	TaskDone:             {},
 }
@@ -138,6 +143,13 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(kind UNINDEXED, ref UNINDEX
 var addedColumns = []struct{ table, column, ddl string }{
 	{"events", "agent", "TEXT NOT NULL DEFAULT ''"},
 	{"tasks", "agent", "TEXT NOT NULL DEFAULT ''"},
+	{"tasks", "due", "TEXT NOT NULL DEFAULT ''"},
+	{"tasks", "due_tentative", "INTEGER NOT NULL DEFAULT 0"},
+	{"tasks", "due_reason", "TEXT NOT NULL DEFAULT ''"},
+	{"tasks", "deadline", "TEXT NOT NULL DEFAULT ''"},
+	{"tasks", "user_action", "INTEGER NOT NULL DEFAULT 0"},
+	{"tasks", "question_options", "TEXT NOT NULL DEFAULT ''"},
+	{"tasks", "summary", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func migrate(db *sql.DB) error {
@@ -168,19 +180,42 @@ type Event struct {
 	Agent string `json:"agent"`
 }
 
+// The channel and sender the server gives a message the user typed in as their own request.
+const (
+	ChannelManual = "手動"
+	SenderSelf    = "自分"
+)
+
+// SelfEntered reports whether the user wrote this message themselves, as opposed to text that arrived
+// from someone else (even if the user pasted it in). Only self-entered text may drive tools such as web search.
+func (e Event) SelfEntered() bool { return e.Channel == ChannelManual && e.Sender == SenderSelf }
+
 type Task struct {
 	ID         string `json:"id"`
 	Title      string `json:"title"`
 	State      string `json:"state"`
 	NeedsReply bool   `json:"needs_reply"`
-	Research   string `json:"research"`
-	Draft      string `json:"draft"`
-	Question   string `json:"question"`
-	LastError  string `json:"last_error"`
+	// Summary is the secretary's short answer, the one thing shown by default; Research is the detail behind it.
+	Summary  string `json:"summary"`
+	Research string `json:"research"`
+	Draft    string `json:"draft"`
+	Question string `json:"question"`
+	// QuestionOptions are short answers the secretary offers for its question, for one-click replies.
+	QuestionOptions []string `json:"question_options"`
+	LastError       string   `json:"last_error"`
 	// Agent overrides the default work agent for this task; empty = default.
-	Agent     string `json:"agent"`
-	CreatedAt int64  `json:"created_at"`
-	UpdatedAt int64  `json:"updated_at"`
+	Agent string `json:"agent"`
+	// Due is the date (YYYY-MM-DD) to get the task done by; empty = none. While DueTentative is set it is the
+	// secretary's proposal, which a later run may revise; once the human sets or confirms it, only the human changes it.
+	// Deadline is the hard date the secretary found (Due usually leaves a margin before it); DueReason explains both.
+	Due          string `json:"due"`
+	DueTentative bool   `json:"due_tentative"`
+	DueReason    string `json:"due_reason"`
+	Deadline     string `json:"deadline"`
+	// UserAction: the secretary judged that something is left for the human to do after confirming the result.
+	UserAction bool  `json:"user_action"`
+	CreatedAt  int64 `json:"created_at"`
+	UpdatedAt  int64 `json:"updated_at"`
 }
 
 type Message struct {
@@ -455,11 +490,17 @@ func listEvents(ctx context.Context, q querier, limit int) ([]Event, error) {
 
 // ---- tasks ----
 
-const taskCols = `id,title,state,needs_reply,research,draft,question,last_error,created_at,updated_at,agent`
+const taskCols = `id,title,state,needs_reply,research,draft,question,last_error,created_at,updated_at,agent,due,due_tentative,due_reason,deadline,user_action,question_options,summary`
 
 func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
-	err := row.Scan(&t.ID, &t.Title, &t.State, &t.NeedsReply, &t.Research, &t.Draft, &t.Question, &t.LastError, &t.CreatedAt, &t.UpdatedAt, &t.Agent)
+	var options string
+	err := row.Scan(&t.ID, &t.Title, &t.State, &t.NeedsReply, &t.Research, &t.Draft, &t.Question, &t.LastError, &t.CreatedAt, &t.UpdatedAt, &t.Agent,
+		&t.Due, &t.DueTentative, &t.DueReason, &t.Deadline, &t.UserAction, &options, &t.Summary)
+	t.QuestionOptions = []string{}
+	if options != "" {
+		json.Unmarshal([]byte(options), &t.QuestionOptions)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}
@@ -506,9 +547,17 @@ func (s *Store) StartTask(ctx context.Context, id string) error {
 // WorkResult is what the secretary produced for a task.
 type WorkResult struct {
 	Title    string
+	Summary  string
 	Research string
 	Draft    string
 	Question string
+	// Options are short answers offered for Question.
+	Options []string
+	// Due, Deadline (YYYY-MM-DD or empty) and DueReason are the secretary's proposal for the task's dates.
+	Due        string
+	Deadline   string
+	DueReason  string
+	UserAction bool
 }
 
 // SaveWorkResult stores the secretary's output and hands the task to the human:
@@ -521,6 +570,16 @@ func (s *Store) SaveWorkResult(ctx context.Context, id string, r WorkResult, bas
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		if r.Title != "" {
 			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET title=? WHERE id=?`, r.Title, id); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET user_action=? WHERE id=?`, r.UserAction, id); err != nil {
+			return err
+		}
+		// A date the human set or confirmed is the human's: the secretary's proposal only fills an empty or tentative one.
+		if r.Due != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET due=?, deadline=?, due_reason=?, due_tentative=1 WHERE id=? AND (due='' OR due_tentative=1)`,
+				r.Due, r.Deadline, r.DueReason, id); err != nil {
 				return err
 			}
 		}
@@ -539,7 +598,12 @@ func (s *Store) SaveWorkResult(ctx context.Context, id string, r WorkResult, bas
 			return err
 		}
 		now := nowMS()
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET research=?, draft=?, question=?, last_error='' WHERE id=?`, research, draft, question, id); err != nil {
+		options := ""
+		if question != "" && len(r.Options) > 0 {
+			b, _ := json.Marshal(r.Options)
+			options = string(b)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET summary=?, research=?, draft=?, question=?, question_options=?, last_error='' WHERE id=?`, r.Summary, research, draft, question, options, id); err != nil {
 			return err
 		}
 		if err := indexTask(ctx, tx, id); err != nil {
@@ -588,7 +652,7 @@ func (s *Store) ReplyToTask(ctx context.Context, id, text string, agent *string)
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET question='' WHERE id=?`, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET question='', question_options='' WHERE id=?`, id); err != nil {
 			return err
 		}
 		if agent != nil {
@@ -603,10 +667,16 @@ func (s *Store) ReplyToTask(ctx context.Context, id, text string, agent *string)
 	})
 }
 
-// ApproveTask completes a task with the draft as the human finally edited it. Nothing is sent anywhere.
-func (s *Store) ApproveTask(ctx context.Context, id, draft string) error {
+// ApproveTask records that the human accepted the secretary's work, with the draft as finally edited.
+// Nothing is sent anywhere. With keepOpen the task stays on the list as the human's own to-do
+// until CompleteTask; otherwise it is done.
+func (s *Store) ApproveTask(ctx context.Context, id, draft string, keepOpen bool) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := transition(ctx, tx, id, TaskDone); err != nil {
+		to, text := TaskDone, "人間が承認しました"
+		if keepOpen {
+			to, text = TaskTodo, "人間が確認し、やることとして残しました"
+		}
+		if _, err := transition(ctx, tx, id, to); err != nil {
 			return err
 		}
 		now := nowMS()
@@ -619,7 +689,53 @@ func (s *Store) ApproveTask(ctx context.Context, id, draft string) error {
 		if err := indexTask(ctx, tx, id); err != nil {
 			return err
 		}
-		return logActivity(ctx, tx, "task_approved", id, "人間が承認しました", now)
+		return logActivity(ctx, tx, "task_approved", id, text, now)
+	})
+}
+
+// CompleteTask marks a to-do the human has finished as done.
+func (s *Store) CompleteTask(ctx context.Context, id string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		t, err := getTask(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if t.State != TaskTodo {
+			return fmt.Errorf("%w: only a to-do can be completed this way (state %s)", ErrBadState, t.State)
+		}
+		if _, err := transition(ctx, tx, id, TaskDone); err != nil {
+			return err
+		}
+		return logActivity(ctx, tx, "task_done", id, "人間が完了にしました", nowMS())
+	})
+}
+
+// SetDue is the human setting, confirming (same date) or clearing (empty) the task's date.
+// From then on the secretary no longer revises it, unless it was cleared.
+func (s *Store) SetDue(ctx context.Context, id, due string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		t, err := getTask(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if due != "" {
+			if _, err := time.Parse(time.DateOnly, due); err != nil {
+				return fmt.Errorf("%w: due must be YYYY-MM-DD", ErrBadInput)
+			}
+		}
+		now := nowMS()
+		reason := t.DueReason
+		if due != t.Due {
+			reason = "" // the secretary's explanation was for its own date
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET due=?, due_tentative=0, due_reason=?, updated_at=? WHERE id=?`, due, reason, now, id); err != nil {
+			return err
+		}
+		text := "人間が期限を " + due + " にしました"
+		if due == "" {
+			text = "人間が期限を外しました"
+		}
+		return logActivity(ctx, tx, "task_due", id, text, now)
 	})
 }
 

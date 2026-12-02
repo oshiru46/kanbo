@@ -160,7 +160,7 @@ func indexTask(ctx context.Context, q querier, id string) error {
 	if err != nil {
 		return err
 	}
-	return putDoc(ctx, q, "task", id, t.Title+"\n"+t.Research+"\n"+t.Draft)
+	return putDoc(ctx, q, "task", id, t.Title+"\n"+t.Summary+"\n"+t.Research+"\n"+t.Draft)
 }
 
 // rebuildSearch refills the index when it was built by a different tokenizer (or never built).

@@ -82,3 +82,28 @@ func TestCodexInvocation(t *testing.T) {
 		t.Errorf("codexError = %q", got)
 	}
 }
+
+type plainBackend struct{}
+
+func (plainBackend) Structured(context.Context, Request) (Response, error) { return Response{}, nil }
+func (plainBackend) Status(context.Context) (bool, string)                 { return true, "" }
+
+type searchingBackend struct{ plainBackend }
+
+func (searchingBackend) CanSearch(string) bool { return true }
+
+func TestRegistryCanSearch(t *testing.T) {
+	reg := &Registry{}
+	reg.Add("a", "A", "", searchingBackend{})
+	reg.Add("b", "B", "", plainBackend{})
+	reg.Add("c", "C", "", nil) // not installed
+	for spec, want := range map[string]bool{"a": true, "a:model": true, "b": false, "c": false, "unknown": false} {
+		if got := reg.CanSearch(spec); got != want {
+			t.Errorf("CanSearch(%q) = %v, want %v", spec, got, want)
+		}
+	}
+	if !(&ClaudeCLI{}).CanSearch("sonnet") {
+		t.Error("the Claude CLI can search")
+	}
+	var _ Searcher = reg
+}

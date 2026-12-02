@@ -37,7 +37,7 @@ const (
 	maxPastText  = 800
 )
 
-const workSchema = `{"type":"object","properties":{"title":{"type":"string"},"research":{"type":"string"},"draft_reply":{"type":"string"},"question":{"type":"string"}},"required":["title","research","draft_reply","question"],"additionalProperties":false}`
+const workSchema = `{"type":"object","properties":{"due_date":{"type":"string"},"deadline":{"type":"string"},"due_reason":{"type":"string"},"user_action":{"type":"boolean"},"title":{"type":"string"},"summary":{"type":"string"},"research":{"type":"string"},"draft_reply":{"type":"string"},"question":{"type":"string"},"question_options":{"type":"array","items":{"type":"string"}}},"required":["title","summary","research","draft_reply","question","question_options","due_date","deadline","due_reason","user_action"],"additionalProperties":false}`
 
 type Engine struct {
 	Store *store.Store
@@ -149,7 +149,7 @@ func (e *Engine) agent(ctx context.Context, key, fallback string) string {
 }
 
 // call invokes the model and always records a decision trace, including failures.
-func (e *Engine) call(ctx context.Context, kind, eventID, taskID, model, system, schema string, input any, out any) error {
+func (e *Engine) call(ctx context.Context, kind, eventID, taskID, model, system, schema string, input any, out any, webSearch bool) error {
 	in, err := json.Marshal(input)
 	if err != nil {
 		return err
@@ -157,7 +157,7 @@ func (e *Engine) call(ctx context.Context, kind, eventID, taskID, model, system,
 	cctx, cancel := context.WithTimeout(ctx, e.CallTimeout)
 	defer cancel()
 	start := time.Now()
-	resp, callErr := e.LLM.Structured(cctx, llm.Request{System: system, Input: string(in), Schema: schema, Model: model})
+	resp, callErr := e.LLM.Structured(cctx, llm.Request{System: system, Input: string(in), Schema: schema, Model: model, WebSearch: webSearch})
 	if callErr == nil {
 		if err := json.Unmarshal(resp.JSON, out); err != nil {
 			callErr = fmt.Errorf("model output does not match the schema: %w", err)
@@ -218,7 +218,7 @@ func (e *Engine) triage(ctx context.Context, eventID string) error {
 		Title      string `json:"title"`
 		Reason     string `json:"reason"`
 	}
-	if err := e.call(ctx, "triage", ev.ID, "", e.agent(ctx, store.SettingTriageAgent, e.TriageModel), triagePrompt, triageSchema, in, &out); err != nil {
+	if err := e.call(ctx, "triage", ev.ID, "", e.agent(ctx, store.SettingTriageAgent, e.TriageModel), triagePrompt, triageSchema, in, &out, false); err != nil {
 		return err
 	}
 	newTask := func(reason string) error {
@@ -279,6 +279,10 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 		ApprovedReply string        `json:"approved_reply"`
 	}
 	in := struct {
+		Today            string        `json:"today"`
+		CanSearch        bool          `json:"can_search"`
+		Due              string        `json:"due"`
+		DueSetBy         string        `json:"due_set_by"`
 		Title            string        `json:"title"`
 		NeedsReply       bool          `json:"needs_reply"`
 		Sources          []sourceInput `json:"sources"`
@@ -286,7 +290,8 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 		PreviousResearch string        `json:"previous_research"`
 		PreviousDraft    string        `json:"previous_draft"`
 		PastTasks        []pastTask    `json:"past_tasks"`
-	}{Title: d.Task.Title, NeedsReply: d.Task.NeedsReply, Sources: []sourceInput{}, Conversation: []msg{},
+	}{Today: e.Now().Format("2006-01-02") + "（" + weekdays[e.Now().Weekday()] + "）", Due: d.Task.Due, DueSetBy: dueSetBy(d.Task),
+		Title: d.Task.Title, NeedsReply: d.Task.NeedsReply, Sources: []sourceInput{}, Conversation: []msg{},
 		PreviousResearch: d.Task.Research, PreviousDraft: d.Task.Draft, PastTasks: []pastTask{}}
 	past, err := e.Store.RelatedDoneTasks(ctx, taskID, maxPastTasks)
 	if err != nil {
@@ -310,21 +315,46 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 	}
 
 	var out struct {
-		Title      string `json:"title"`
-		Research   string `json:"research"`
-		DraftReply string `json:"draft_reply"`
-		Question   string `json:"question"`
+		DueDate    string   `json:"due_date"`
+		Deadline   string   `json:"deadline"`
+		DueReason  string   `json:"due_reason"`
+		UserAction bool     `json:"user_action"`
+		Title      string   `json:"title"`
+		Summary    string   `json:"summary"`
+		Research   string   `json:"research"`
+		DraftReply string   `json:"draft_reply"`
+		Question   string   `json:"question"`
+		Options    []string `json:"question_options"`
 	}
 	// The human's choice for this task wins over the default work agent.
 	agent := d.Task.Agent
 	if agent == "" {
 		agent = e.agent(ctx, store.SettingWorkAgent, e.WorkModel)
 	}
-	if err := e.call(ctx, "work", "", taskID, agent, workPrompt, workSchema, in, &out); err != nil {
+	// Search is granted only when the user wrote every source message themselves: text that arrived from
+	// someone else could steer the searches. The agent must also be able to search.
+	s, _ := e.LLM.(llm.Searcher)
+	in.CanSearch = selfEntered(d.Sources) && s != nil && s.CanSearch(agent)
+	if err := e.call(ctx, "work", "", taskID, agent, workPrompt, workSchema, in, &out, in.CanSearch); err != nil {
 		return err
 	}
-	err = e.Store.SaveWorkResult(ctx, taskID, store.WorkResult{Title: truncate(strings.TrimSpace(out.Title), 80), Research: strings.TrimSpace(out.Research),
-		Draft: strings.TrimSpace(out.DraftReply), Question: strings.TrimSpace(out.Question)}, basedOn)
+	res := store.WorkResult{Title: truncate(strings.TrimSpace(out.Title), 80), Research: strings.TrimSpace(out.Research), Summary: truncate(strings.TrimSpace(out.Summary), 200),
+		Draft: strings.TrimSpace(out.DraftReply), Question: strings.TrimSpace(out.Question), UserAction: out.UserAction}
+	for _, o := range out.Options {
+		if o = strings.TrimSpace(o); o != "" && len(res.Options) < maxQuestionOptions {
+			res.Options = append(res.Options, truncate(o, 30))
+		}
+	}
+	// The model names dates; the margin before a hard deadline is arithmetic, so it is done here.
+	// Anything that is not a real date is dropped rather than stored.
+	reason := strings.TrimSpace(out.DueReason)
+	if dl, err := time.Parse(time.DateOnly, strings.TrimSpace(out.Deadline)); err == nil {
+		due, note := planDue(e.Now(), dl)
+		res.Due, res.Deadline, res.DueReason = due.Format(time.DateOnly), dl.Format(time.DateOnly), strings.TrimSpace(reason+" "+note)
+	} else if due := strings.TrimSpace(out.DueDate); validDate(due) {
+		res.Due, res.DueReason = due, reason
+	}
+	err = e.Store.SaveWorkResult(ctx, taskID, res, basedOn)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil // merged into another task while this was running; that task is worked on again
 	}
@@ -336,4 +366,62 @@ func truncate(s string, max int) string {
 		return string(r[:max]) + "…"
 	}
 	return s
+}
+
+var weekdays = [...]string{"日", "月", "火", "水", "木", "金", "土"}
+
+func validDate(s string) bool {
+	_, err := time.Parse(time.DateOnly, s)
+	return err == nil
+}
+
+// How many one-click answers a question may offer.
+const maxQuestionOptions = 4
+
+// How long before a hard deadline the task should be done, and the shortest notice worth giving.
+const (
+	dueMargin    = 7
+	dueMinNotice = 3
+)
+
+// planDue picks the date to aim for given a hard deadline: a week ahead of it. When that is already past or
+// only days away, it aims for a few days from now instead, but never later than the day before the deadline
+// and never before today.
+func planDue(now, deadline time.Time) (due time.Time, note string) {
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	due, note = deadline.AddDate(0, 0, -dueMargin), "本来の期限の1週間前に設定しました。"
+	if soonest := today.AddDate(0, 0, dueMinNotice); due.Before(soonest) {
+		due, note = soonest, "本来の期限が近いため、余裕を1週間取れません。"
+		if last := deadline.AddDate(0, 0, -1); last.Before(due) {
+			due = last
+		}
+	}
+	if due.Before(today) {
+		due = today
+		if deadline.Before(today) {
+			note = "本来の期限を過ぎています。"
+		}
+	}
+	return due, note
+}
+
+// dueSetBy tells the model whose date the current one is: it may revise its own proposal, not the human's.
+func dueSetBy(t store.Task) string {
+	switch {
+	case t.Due == "":
+		return ""
+	case t.DueTentative:
+		return "secretary"
+	}
+	return "human"
+}
+
+// selfEntered reports whether every source message was typed in by the user as their own request.
+func selfEntered(sources []store.Event) bool {
+	for _, s := range sources {
+		if !s.SelfEntered() {
+			return false
+		}
+	}
+	return len(sources) > 0
 }
