@@ -86,6 +86,7 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
   <button id="viewTasks" class="primary">タスク</button>
   <button id="viewGraph">AIの処理</button>
   <button id="viewEnvs">実行環境</button>
+  <button id="viewMemory">覚えていること</button>
   <div class="spacer"></div>
   <span id="err"></span>
   <button id="settingsBtn" aria-expanded="false" aria-controls="settings">エージェント設定</button>
@@ -139,6 +140,16 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
   <div class="graphbody">
     <div id="lanes"></div>
     <aside id="stepDetail"></aside>
+  </div>
+</section>
+<section id="memory" hidden>
+  <div class="envbody" style="grid-template-columns:minmax(0,760px)">
+    <div>
+      <h2>秘書が覚えていること</h2>
+      <p class="muted">あなたの発言から秘書が覚えた事実と、あなたが書き込んだ事実です。秘書はこれを前提にして、同じことを聞き直さずに進めます。間違っていたら直すか削除してください。あなたが書いた・直した項目を、秘書が書き換えることはありません。</p>
+      <form id="memoryForm" class="row" style="margin-bottom:12px"><input type="text" id="memoryText" maxlength="200" placeholder="覚えておいてほしいこと（例：確定申告は毎年している）" style="flex:1;width:auto" aria-label="覚えておいてほしいこと"><button class="primary" type="submit">追加</button></form>
+      <div id="memoryList"></div>
+    </div>
   </div>
 </section>
 <section id="envs" hidden>
@@ -208,7 +219,7 @@ function renderMeta() {
   $('#agent').value = keep;
 }
 async function loadMeta() { meta = await api('GET', '/api/agents'); renderMeta(); renderedKey = ''; }
-let selected = location.hash === '#graph' || location.hash === '#envs' ? null : decodeURIComponent(location.hash.slice(1)) || null;   // selected task id, kept in the URL
+let selected = ['#graph', '#envs', '#memory'].includes(location.hash) ? null : decodeURIComponent(location.hash.slice(1)) || null;   // selected task id, kept in the URL
 let renderedKey = '';     // what the detail pane currently shows; avoids clobbering text being typed
 
 async function api(method, url, body) {
@@ -336,6 +347,7 @@ function renderDetail(d) {
   } else if (t.summary) {
     h += `<div class="notice say">${esc(t.summary)}</div>`;
   }
+  if (d.memories.length) h += `<div class="row" style="gap:6px">${d.memories.map(m => `<small>覚えました：${esc(m.text)}</small><button data-forget="${esc(m.id)}" title="この事実を忘れさせる">取り消す</button>`).join('')}</div>`;
 
   // ---- what the human does ----
   if (t.state === 'awaiting_approval') {
@@ -487,18 +499,40 @@ async function loadStepLog() {
 }
 
 // The two views share the page: the task panes, or the step graph.
-let view = location.hash === '#graph' ? 'graph' : location.hash === '#envs' ? 'envs' : 'tasks';
+let view = ['#graph', '#envs', '#memory'].includes(location.hash) ? location.hash.slice(1) : 'tasks';
 function showView(next) {
   view = next;
   $('#shell').hidden = view !== 'tasks';
   $('#graph').hidden = view !== 'graph';
   $('#envs').hidden = view !== 'envs';
+  $('#memory').hidden = view !== 'memory';
   $('#viewTasks').classList.toggle('primary', view === 'tasks');
   $('#viewGraph').classList.toggle('primary', view === 'graph');
   $('#viewEnvs').classList.toggle('primary', view === 'envs');
+  $('#viewMemory').classList.toggle('primary', view === 'memory');
   history.replaceState(null, '', view === 'tasks' ? '#' + encodeURIComponent(selected || '') : '#' + view);
-  (view === 'envs' ? loadEnvs() : refresh()).catch(showError);
+  (view === 'envs' ? loadEnvs() : view === 'memory' ? loadMemory() : refresh()).catch(showError);
 }
+
+// ---- what the secretary remembers ----
+// A change elsewhere must not wipe out a correction that is being typed.
+const loadMemoryUnlessEditing = () => document.activeElement && document.activeElement.closest('#memoryList') ? null : loadMemory();
+async function loadMemory() {
+  const { memories } = await api('GET', '/api/memories');
+  $('#memoryList').innerHTML = memories.map(m => `
+    <div class="item envcard" data-memory="${esc(m.id)}">
+      <textarea data-memory-text maxlength="200" style="min-height:44px" aria-label="内容">${esc(m.text)}</textarea>
+      <div class="row"><small>${m.origin === 'human' ? '自分で記入' : '秘書が記録'} · ${time(m.updated_at)}</small>${m.task_id ? `<button data-open-task="${esc(m.task_id)}">元のタスク</button>` : ''}
+        <div class="spacer"></div><button data-memory-save>保存</button><button data-memory-delete>削除</button></div>
+    </div>`).join('') || '<div class="empty">まだ何も覚えていません。</div>';
+}
+$('#memoryForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const text = $('#memoryText').value.trim();
+  if (!text) return;
+  showError(null);
+  api('POST', '/api/memories', { text }).then(() => { $('#memoryText').value = ''; return loadMemory(); }).catch(showError);
+});
 
 // ---- execution environments and routing rules ----
 // This view is a set of small forms. It is loaded when opened and after each of its own actions, and not on
@@ -577,6 +611,11 @@ document.addEventListener('click', e => {
     $('#tryResult').textContent = (r.environment_id ? `→ ${envName(r.environment_id)}${r.agent ? '（' + specLabel(r.agent) + '）' : ''}：` : '→ 実行先なし：') + r.note;
   });
   // In the step graph: the human overrides where a coding step runs.
+  const mem = e.target.closest('[data-memory]');
+  if (mem && e.target.closest('[data-memory-save]')) { showError(null); return api('PUT', '/api/memories/' + encodeURIComponent(mem.dataset.memory), { text: mem.querySelector('[data-memory-text]').value }).then(loadMemory).catch(showError); }
+  if (mem && e.target.closest('[data-memory-delete]')) { showError(null); return api('DELETE', '/api/memories/' + encodeURIComponent(mem.dataset.memory), {}).then(loadMemory).catch(showError); }
+  const forget = e.target.closest('[data-forget]');
+  if (forget) { showError(null); renderedKey = ''; return api('DELETE', '/api/memories/' + encodeURIComponent(forget.dataset.forget), {}).then(refresh).catch(showError); }
   const decide = e.target.closest('[data-step-allow],[data-step-refuse]');
   if (decide) {
     showError(null);
@@ -601,6 +640,7 @@ document.addEventListener('change', e => {
 
 async function refresh() {
   if (view === 'envs') return;   // loaded on demand: see loadEnvs
+  if (view === 'memory') return loadMemoryUnlessEditing();
   if (view === 'graph') return loadGraph();
   const q = query;
   const [st, found] = await Promise.all([api('GET', '/api/state'), q ? api('GET', '/api/search?q=' + encodeURIComponent(q)) : { hits: [] }]);
@@ -610,7 +650,7 @@ async function refresh() {
   if (!selected) return;
   let d;
   try { d = await api('GET', '/api/tasks/' + encodeURIComponent(selected)); } catch { return; }
-  const key = [d.task.id, d.task.state, d.task.updated_at, d.task.due, d.task.due_tentative, today(), d.traces.length, d.messages.length, d.sources.length, state.tasks.length].join('|');
+  const key = [d.task.id, d.task.state, d.task.updated_at, d.task.due, d.task.due_tentative, today(), d.traces.length, d.messages.length, d.memories.map(m => m.id + m.updated_at).join(','), d.sources.length, state.tasks.length].join('|');
   if (key !== renderedKey) { renderedKey = key; renderDetail(d); }
 }
 
@@ -650,6 +690,7 @@ document.addEventListener('click', e => {
 $('#viewTasks').addEventListener('click', () => showView('tasks'));
 $('#viewGraph').addEventListener('click', () => showView('graph'));
 $('#viewEnvs').addEventListener('click', () => showView('envs'));
+$('#viewMemory').addEventListener('click', () => showView('memory'));
 $('#graphCategory').addEventListener('change', e => { graphFilter.category = e.target.value; renderGraph(); });
 $('#graphAll').addEventListener('change', e => { graphFilter.all = e.target.checked; refresh().catch(showError); });
 

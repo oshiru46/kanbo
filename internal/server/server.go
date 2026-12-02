@@ -89,6 +89,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/search", s.search)
 	mux.HandleFunc("GET /api/graph", s.graph)
 	s.environmentRoutes(mux)
+	s.memoryRoutes(mux)
 	mux.HandleFunc("GET /api/agents", s.agents)
 	mux.HandleFunc("PUT /api/settings", s.saveSettings)
 	mux.HandleFunc("POST /api/notifications/test", s.testNotification)

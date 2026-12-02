@@ -186,6 +186,14 @@ CREATE TABLE IF NOT EXISTS step_logs (
   text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS step_logs_step ON step_logs(step_id, id);
+CREATE TABLE IF NOT EXISTS memories (
+  id TEXT PRIMARY KEY,
+  text TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  task_id TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS notifications (
   key TEXT PRIMARY KEY,
   task_id TEXT NOT NULL,
@@ -329,6 +337,8 @@ type TaskDetail struct {
 	Sources  []Event   `json:"sources"`
 	Messages []Message `json:"messages"`
 	Traces   []Trace   `json:"traces"`
+	// Memories are what the secretary noted for later while working on this task.
+	Memories []Memory `json:"memories"`
 }
 
 type Store struct{ db *sql.DB }
@@ -845,6 +855,9 @@ func (s *Store) GetTaskDetail(ctx context.Context, id string) (TaskDetail, error
 			return err
 		}
 		if d.Sources, err = taskSources(ctx, tx, id); err != nil {
+			return err
+		}
+		if d.Memories, err = taskMemories(ctx, tx, id); err != nil {
 			return err
 		}
 

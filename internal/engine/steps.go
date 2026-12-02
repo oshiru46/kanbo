@@ -53,6 +53,10 @@ type workAnswer struct {
 	DraftReply string    `json:"draft_reply"`
 	Question   string    `json:"question"`
 	Options    []string  `json:"question_options"`
+	Remember   []struct {
+		Text     string `json:"text"`
+		Replaces string `json:"replaces"`
+	} `json:"remember"`
 }
 
 type planOut struct {
@@ -217,7 +221,7 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 	if part, ok := e.runPart(ctx, envs, rules, out); ok {
 		return e.Store.CreatePlan(ctx, root.ID, store.CategoryCoding, []store.PlanPart{part})
 	}
-	if err := e.saveAnswer(ctx, taskID, root.ID, out, basedOn); err != nil {
+	if err := e.saveAnswer(ctx, taskID, root.ID, out, basedOn, mayRemember(d)); err != nil {
 		return err
 	}
 	if category(out.Category) != store.CategoryCoding {
@@ -296,7 +300,7 @@ func (e *Engine) step(ctx context.Context, stepID string) error {
 		if err != nil {
 			return err
 		}
-		return e.saveAnswer(ctx, st.TaskID, st.ID, out, basedOn)
+		return e.saveAnswer(ctx, st.TaskID, st.ID, out, basedOn, mayRemember(d))
 	}
 
 	type msg struct {
@@ -389,6 +393,7 @@ func (e *Engine) answer(ctx context.Context, d store.TaskDetail, results []stepR
 		PastTasks        []pastTask    `json:"past_tasks"`
 		StepResults      []stepResult  `json:"step_results"`
 		Workspaces       []workspace   `json:"workspaces"`
+		Memory           []memoryIn    `json:"memory"`
 	}{Today: e.today(), MayPlan: results == nil, Due: d.Task.Due, DueSetBy: dueSetBy(d.Task),
 		Title: d.Task.Title, NeedsReply: d.Task.NeedsReply, Sources: []sourceInput{}, Conversation: []msg{},
 		PreviousResearch: d.Task.Research, PreviousDraft: d.Task.Draft, PastTasks: []pastTask{}, StepResults: []stepResult{}}
@@ -410,6 +415,14 @@ func (e *Engine) answer(ctx context.Context, d store.TaskDetail, results []stepR
 		}
 	}
 	var out workAnswer
+	memories, err := e.Store.ListMemories(ctx, maxMemories)
+	if err != nil {
+		return out, err
+	}
+	in.Memory = []memoryIn{}
+	for _, m := range memories {
+		in.Memory = append(in.Memory, memoryIn{m.ID, m.Text, time.UnixMilli(m.UpdatedAt).Format(time.DateOnly)})
+	}
 	past, err := e.Store.RelatedDoneTasks(ctx, d.Task.ID, maxPastTasks)
 	if err != nil {
 		return out, err
@@ -433,8 +446,29 @@ func (e *Engine) answer(ctx context.Context, d store.TaskDetail, results []stepR
 	return out, e.call(ctx, "work", "", d.Task.ID, agent, workPrompt, workSchema, in, &out, canSearch)
 }
 
+// memoryIn is a remembered fact as the model is shown it.
+type memoryIn struct {
+	ID      string `json:"id"`
+	Text    string `json:"text"`
+	NotedOn string `json:"noted_on"`
+}
+
+// mayRemember reports whether facts may be noted from this task: only when the user's own words are in it,
+// as the request itself or as an answer. What only other people wrote is never turned into a memory.
+func mayRemember(d store.TaskDetail) bool {
+	if selfEntered(d.Sources) {
+		return true
+	}
+	for _, m := range d.Messages {
+		if m.Who == "human" {
+			return true
+		}
+	}
+	return false
+}
+
 // saveAnswer stores the model's result on the task and closes the step that produced it.
-func (e *Engine) saveAnswer(ctx context.Context, taskID, stepID string, out workAnswer, basedOn []string) error {
+func (e *Engine) saveAnswer(ctx context.Context, taskID, stepID string, out workAnswer, basedOn []string, remember bool) error {
 	res := store.WorkResult{Category: category(out.Category), Title: truncate(strings.TrimSpace(out.Title), 80),
 		Summary: truncate(strings.TrimSpace(out.Summary), 200), Research: strings.TrimSpace(out.Research),
 		Draft: strings.TrimSpace(out.DraftReply), Question: strings.TrimSpace(out.Question), UserAction: out.UserAction}
@@ -464,6 +498,16 @@ func (e *Engine) saveAnswer(ctx context.Context, taskID, stepID string, out work
 	}
 	if err != nil {
 		return err
+	}
+	// What the secretary learned for later. A retry writes nothing twice: a known fact is skipped.
+	if remember {
+		var notes []store.MemoryNote
+		for _, r := range out.Remember[:min(len(out.Remember), maxNewMemory)] {
+			notes = append(notes, store.MemoryNote{Text: r.Text, Replaces: strings.TrimSpace(r.Replaces)})
+		}
+		if _, err := e.Store.Remember(ctx, taskID, notes); err != nil {
+			return err
+		}
 	}
 	_, err = e.Store.FinishStep(ctx, stepID, store.StepDone, note, "")
 	return err
