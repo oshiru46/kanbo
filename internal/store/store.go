@@ -156,6 +156,11 @@ CREATE TABLE IF NOT EXISTS steps (
 );
 CREATE INDEX IF NOT EXISTS steps_task ON steps(task_id, rev);
 CREATE INDEX IF NOT EXISTS steps_resource ON steps(resource, state);
+CREATE TABLE IF NOT EXISTS notifications (
+  key TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(kind UNINDEXED, ref UNINDEXED, text);
 `
 

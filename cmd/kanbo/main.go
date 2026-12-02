@@ -15,6 +15,7 @@ import (
 
 	"kanbo/internal/engine"
 	"kanbo/internal/llm"
+	"kanbo/internal/notify"
 	"kanbo/internal/server"
 	"kanbo/internal/store"
 	"kanbo/web"
@@ -83,6 +84,23 @@ func run(port, dbPath, triageAgent, workAgent string) error {
 		eng.Run(ctx)
 	}()
 
+	// Reminders for questions and dates go to the desktop, so they arrive with the browser closed.
+	var notifier notify.Notifier
+	reminderDone := make(chan struct{})
+	if toast, err := notify.NewWindowsToast(); err != nil {
+		slog.Warn("desktop notifications are off", "err", err)
+		close(reminderDone)
+	} else {
+		notifier = toast
+		rem := &notify.Reminder{Store: st, Notifier: toast, BaseURL: "http://127.0.0.1:" + port, Now: time.Now}
+		// A change may be a new question: look at once instead of waiting for the next minute.
+		eng.OnChange = func() { hub.Notify(); rem.Wake() }
+		go func() {
+			defer close(reminderDone)
+			rem.Run(ctx)
+		}()
+	}
+
 	// Loopback only: there is no authentication yet, so the server must not be reachable from the network.
 	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", port))
 	if err != nil {
@@ -94,7 +112,7 @@ func run(port, dbPath, triageAgent, workAgent string) error {
 	}
 	srv := &http.Server{
 		Handler: (&server.Server{Store: st, Hub: hub, Wake: eng.Wake, UI: web.FS(), Port: port,
-			Agents: reg, DefaultTriage: triageAgent, DefaultWork: workAgent, Categories: categories}).Handler(),
+			Agents: reg, DefaultTriage: triageAgent, DefaultWork: workAgent, Categories: categories, Notifier: notifier}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	slog.Info("kanbo started", "url", "http://127.0.0.1:"+port, "db", dbPath)
@@ -115,5 +133,6 @@ func run(port, dbPath, triageAgent, workAgent string) error {
 	}
 	srv.Close() // SSE connections never go idle; close them
 	<-workerDone
+	<-reminderDone
 	return nil
 }

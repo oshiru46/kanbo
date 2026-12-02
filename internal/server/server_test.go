@@ -310,3 +310,47 @@ func TestGraphEndpoint(t *testing.T) {
 		t.Fatalf("steps: %+v", steps)
 	}
 }
+
+type fakeNotifier struct{ sent []string }
+
+func (f *fakeNotifier) Notify(_ context.Context, title, body, url string) error {
+	f.sent = append(f.sent, title+"|"+url)
+	return nil
+}
+
+func TestNotificationSettings(t *testing.T) {
+	st, _ := newTestServer(t)
+	reg := &llm.Registry{}
+	reg.Add("claude", "Claude", "claude auth login", fakeBackend{loggedIn: true})
+	fake := &fakeNotifier{}
+	mk := func(n *fakeNotifier) http.Handler {
+		s := &Server{Store: st, Hub: NewHub(), Wake: func() {}, UI: fstest.MapFS{"index.html": {Data: []byte("ui")}}, Port: "8787",
+			Agents: reg, DefaultTriage: "claude:haiku", DefaultWork: "claude:sonnet"}
+		if n != nil {
+			s.Notifier = n
+		}
+		return s.Handler()
+	}
+	h := mk(fake)
+	if w := do(h, "GET", "/api/agents", "", nil); !strings.Contains(w.Body.String(), `"notifications":"on"`) || !strings.Contains(w.Body.String(), `"can_notify":true`) {
+		t.Fatalf("defaults: %s", w.Body.String())
+	}
+	if got := do(h, "PUT", "/api/settings", `{"notifications":"maybe"}`, jsonCT).Code; got != http.StatusBadRequest {
+		t.Errorf("bad value: %d, want 400", got)
+	}
+	if w := do(h, "PUT", "/api/settings", `{"notifications":"off"}`, jsonCT); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"notifications":"off"`) {
+		t.Errorf("turn off: %d %s", w.Code, w.Body.String())
+	}
+	if got := do(h, "POST", "/api/notifications/test", `{}`, jsonCT).Code; got != http.StatusOK || len(fake.sent) != 1 ||
+		fake.sent[0] != "Kanbo：テスト通知|http://127.0.0.1:8787/" {
+		t.Errorf("test notification: %d %v", got, fake.sent)
+	}
+	// Where desktop notifications are not available, the UI is told and the test endpoint says so.
+	none := mk(nil)
+	if w := do(none, "GET", "/api/agents", "", nil); !strings.Contains(w.Body.String(), `"can_notify":false`) {
+		t.Errorf("can_notify without a notifier: %s", w.Body.String())
+	}
+	if got := do(none, "POST", "/api/notifications/test", `{}`, jsonCT).Code; got != http.StatusNotImplemented {
+		t.Errorf("test without a notifier: %d, want 501", got)
+	}
+}

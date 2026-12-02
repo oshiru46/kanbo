@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"kanbo/internal/llm"
+	"kanbo/internal/notify"
 	"kanbo/internal/store"
 )
 
@@ -65,6 +66,8 @@ type Server struct {
 	Hub           *Hub
 	Wake          func()
 	UI            fs.FS
+	// Notifier shows desktop notifications; nil where they are not available.
+	Notifier notify.Notifier
 	// Categories are the kinds of work a step can have, for the graph's filter.
 	Categories []Category
 	// Port the server listens on; used to reject requests addressed to any other host.
@@ -87,6 +90,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/graph", s.graph)
 	mux.HandleFunc("GET /api/agents", s.agents)
 	mux.HandleFunc("PUT /api/settings", s.saveSettings)
+	mux.HandleFunc("POST /api/notifications/test", s.testNotification)
 	mux.HandleFunc("GET /api/stream", s.stream)
 	mux.Handle("GET /", http.FileServerFS(s.UI))
 	return s.guard(mux)
@@ -391,6 +395,20 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// testNotification shows a notification right away, so the user can see that they arrive.
+func (s *Server) testNotification(w http.ResponseWriter, r *http.Request) {
+	if s.Notifier == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "この環境ではデスクトップ通知を使えません"})
+		return
+	}
+	if err := s.Notifier.Notify(r.Context(), "Kanbo：テスト通知", "この通知が見えていれば、期限と質問のリマインドが届きます。", "http://"+r.Host+"/"); err != nil {
+		slog.Warn("test notification", "err", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "通知を出せませんでした：" + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 // Choice is one selectable agent spec offered by the UI. Other "provider:model" specs are accepted by the API too.
 type Choice struct {
 	Spec  string `json:"spec"`
@@ -405,7 +423,7 @@ var choices = []Choice{
 }
 
 func (s *Server) effectiveSettings(r *http.Request) (map[string]string, error) {
-	out := map[string]string{store.SettingTriageAgent: s.DefaultTriage, store.SettingWorkAgent: s.DefaultWork}
+	out := map[string]string{store.SettingTriageAgent: s.DefaultTriage, store.SettingWorkAgent: s.DefaultWork, store.SettingNotifications: "on"}
 	for key := range out {
 		v, err := s.Store.GetSetting(r.Context(), key)
 		if err != nil {
@@ -426,7 +444,8 @@ func (s *Server) agents(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"agents": s.Agents.Status(r.Context()), "choices": choices, "settings": settings})
+	writeJSON(w, http.StatusOK, map[string]any{"agents": s.Agents.Status(r.Context()), "choices": choices, "settings": settings,
+		"can_notify": s.Notifier != nil})
 }
 
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
@@ -434,13 +453,20 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	for key, spec := range in {
-		if key != store.SettingTriageAgent && key != store.SettingWorkAgent {
+	for key, value := range in {
+		switch key {
+		case store.SettingTriageAgent, store.SettingWorkAgent:
+			if err := s.Agents.Validate(value); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+		case store.SettingNotifications:
+			if value != "on" && value != "off" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "notifications must be on or off"})
+				return
+			}
+		default:
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown setting " + key})
-			return
-		}
-		if err := s.Agents.Validate(spec); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 	}

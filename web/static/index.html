@@ -81,7 +81,6 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
   <button id="viewGraph">AIの処理</button>
   <div class="spacer"></div>
   <span id="err"></span>
-  <button id="notify" hidden>期限の通知を許可</button>
   <button id="settingsBtn" aria-expanded="false" aria-controls="settings">エージェント設定</button>
   <span class="pill" id="conn">接続中…</span>
 </header>
@@ -95,6 +94,8 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
     <h2>既定のエージェント</h2>
     <label class="field">受信の分類 <select id="setTriage" data-setting="triage_agent"></select></label>
     <label class="field">調査と返信案 <select id="setWork" data-setting="work_agent"></select></label>
+    <label class="field"><input type="checkbox" id="setNotify"> 質問と期限を Windows の通知で知らせる</label>
+    <div class="row" style="margin-bottom:8px"><button id="testNotify">テスト通知を送る</button><small id="notifyNote"></small></div>
     <small>Kanbo はログイン情報を保存しません。各 CLI に、このPCのユーザーでログインしてある状態をそのまま使います。</small>
   </div>
 </section>
@@ -172,6 +173,9 @@ function renderMeta() {
   }).join('');
   $('#setTriage').innerHTML = agentOptions([], meta.settings.triage_agent);
   $('#setWork').innerHTML = agentOptions([], meta.settings.work_agent);
+  $('#setNotify').checked = meta.settings.notifications !== 'off';
+  $('#setNotify').disabled = $('#testNotify').disabled = !meta.can_notify;
+  $('#notifyNote').textContent = meta.can_notify ? '通知は 8時〜22時 の間に出ます。Kanbo が動いていれば、画面を閉じていても届きます。' : 'この環境ではデスクトップ通知を使えません。';
   const keep = $('#agent').value;
   $('#agent').innerHTML = agentOptions([['', `既定（${specLabel(meta.settings.work_agent)}）`]], '');
   $('#agent').value = keep;
@@ -252,30 +256,6 @@ function duePill(t) {
   const [text, cls] = urgency(t.due);
   return `<span class="pill ${cls}">期限 ${shortDate(t.due)}${t.due_tentative ? '（仮）' : ''} · ${text}</span>`;
 }
-// Desktop notifications for dates that came close. Each task is announced once per date and urgency step.
-function notifyDue() {
-  if (!('Notification' in window)) return;
-  $('#notify').hidden = Notification.permission !== 'default';
-  if (Notification.permission !== 'granted') return;
-  const once = (key, title, body) => {
-    if (localStorage.getItem(key)) return;
-    localStorage.setItem(key, '1');
-    new Notification(title, { body, tag: key });
-  };
-  for (const t of state.tasks) {
-    const asking = t.state === 'waiting_human' && t.question;
-    // A new question is announced right away...
-    if (asking) once(`kanbo-asked:${t.id}:${t.updated_at}`, 'Kanbo：秘書から質問', `${t.question}（${t.title}）`);
-    if (!t.due || t.state === 'done') continue;
-    const [text, , step] = urgency(t.due);
-    if (!step) continue;
-    // ...and again when the date comes close while it is still unanswered.
-    const key = `kanbo-notified:${t.id}:${t.due}:${step}:${asking ? 'ask' : ''}`;
-    if (asking) once(key, 'Kanbo：未回答の質問があります', `${t.question}（期限 ${shortDate(t.due)} · ${text}）`);
-    else once(key, 'Kanbo：期限が近いタスク', `${t.title}（期限 ${shortDate(t.due)} · ${text}）`);
-  }
-}
-
 // Escapes text and turns the http(s) addresses in it into links (the secretary cites the pages it searched).
 const linkify = text => esc(text).replace(/https?:\/\/[^\s<>"')\]（）「」、。]+/g, u => `<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`);
 const pretty = json => { try { return JSON.stringify(JSON.parse(json), null, 2); } catch { return json; } };
@@ -466,7 +446,6 @@ async function refresh() {
   if (q !== query) return;   // the search text changed while waiting; a newer refresh is on its way
   state = st; hits = found.hits;
   renderLists();
-  notifyDue();
   if (!selected) return;
   let d;
   try { d = await api('GET', '/api/tasks/' + encodeURIComponent(selected)); } catch { return; }
@@ -518,6 +497,8 @@ $('#settingsBtn').addEventListener('click', () => {
   $('#settingsBtn').setAttribute('aria-expanded', String(!panel.hidden));
 });
 $('#recheck').addEventListener('click', () => act(loadMeta));
+$('#setNotify').addEventListener('change', e => act(async () => { await api('PUT', '/api/settings', { notifications: e.target.checked ? 'on' : 'off' }); await loadMeta(); }));
+$('#testNotify').addEventListener('click', () => act(() => api('POST', '/api/notifications/test', {})));
 document.addEventListener('change', e => {
   const key = e.target.dataset.setting;
   if (key) act(async () => { await api('PUT', '/api/settings', { [key]: e.target.value }); await loadMeta(); });
@@ -541,7 +522,6 @@ $('#form').addEventListener('submit', e => {
 window.addEventListener('error', e => showError(e.error || new Error(e.message)));
 window.addEventListener('unhandledrejection', e => showError(e.reason instanceof Error ? e.reason : new Error(String(e.reason))));
 
-$('#notify').addEventListener('click', () => Notification.requestPermission().then(notifyDue));
 // Dates move even when nothing else changes: look again every ten minutes.
 setInterval(() => refresh().catch(showError), 10 * 60 * 1000);
 
