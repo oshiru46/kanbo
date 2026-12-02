@@ -1,0 +1,267 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"kanbo/internal/store"
+)
+
+// Taking finished work in. The human should not have to merge by hand: once the parts of a task are done,
+// Kanbo merges the work branch into the branch it was started from and removes it. Whenever that cannot be
+// done without risk (a conflict, overlapping uncommitted changes, a failed step), nothing is touched, the
+// branch stays, and the human decides on the screen: take it in, or throw it away.
+
+// The branch a work branch started from is kept in the repository's own configuration, next to the branch:
+// git removes it together with the branch.
+const baseKey = "kanbo-base"
+
+var (
+	errGone = errors.New("ブランチはもうありません（手作業で取り込んだか、削除されています）")
+	// One landing at a time: two merges into the same checkout must not overlap.
+	landMu sync.Mutex
+)
+
+// gitAll runs one git command and returns everything it printed, which is where git explains a failed merge.
+func gitAll(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "-c", "core.quotepath=false"}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := cmd.Run()
+	return strings.TrimSpace(out.String()), err
+}
+
+func hasBranch(ctx context.Context, root, branch string) bool {
+	_, err := git(ctx, root, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	return err == nil
+}
+
+// inUse reports whether a worktree has the branch checked out: a step is working on it right now.
+func inUse(ctx context.Context, root, branch string) bool {
+	list, _ := git(ctx, root, "worktree", "list", "--porcelain")
+	for _, line := range strings.Split(list, "\n") {
+		if strings.TrimSpace(line) == "branch refs/heads/"+branch {
+			return true
+		}
+	}
+	return false
+}
+
+// merge takes the work branch into the branch it started from and removes it. On any problem the
+// repository is left as it was. manual is the human asking for it: then a branch whose origin is unknown
+// goes into whatever the repository has checked out.
+func merge(ctx context.Context, root, branch string, manual bool) (into string, err error) {
+	if !hasBranch(ctx, root, branch) {
+		return "", errGone
+	}
+	if inUse(ctx, root, branch) {
+		return "", errors.New("このブランチでは、まだステップが作業中です")
+	}
+	base, _ := git(ctx, root, "config", "--get", "branch."+branch+"."+baseKey)
+	cur, _ := git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if base == "" {
+		if !manual || cur == "" {
+			return "", errors.New("取り込み先のブランチが分かりません")
+		}
+		base = cur
+	}
+	if !hasBranch(ctx, root, base) {
+		return "", errors.New("取り込み先のブランチ " + base + " がもうありません")
+	}
+	if cur != base {
+		// The target is not checked out, so no files change: it can only be moved forward.
+		if _, err := git(ctx, root, "fetch", ".", "refs/heads/"+branch+":refs/heads/"+base); err != nil {
+			at := "ブランチ " + cur
+			if cur == "" {
+				at = "特定のコミット"
+			}
+			return "", errors.New("リポジトリは今 " + at + " を開いていて、取り込み先の " + base + " には別の変更が入っています。" + base + " に切り替えてから取り込んでください")
+		}
+	} else if _, err := gitAll(ctx, root, "merge", "--ff-only", branch); err != nil {
+		// Both sides moved: a merge commit is needed. Like the work commits it is not signed and runs no hooks.
+		out, err := gitAll(ctx, root, "-c", "commit.gpgsign=false", "merge", "--no-ff", "--no-verify", "--no-edit", branch)
+		if err != nil {
+			conflicts, _ := git(ctx, root, "diff", "--name-only", "--diff-filter=U")
+			if _, e := git(ctx, root, "rev-parse", "--verify", "--quiet", "MERGE_HEAD"); e == nil {
+				git(ctx, root, "merge", "--abort")
+			}
+			switch {
+			case conflicts != "":
+				return "", errors.New("元のブランチの変更と衝突しました：" + strings.Join(strings.Fields(conflicts), "、"))
+			case strings.Contains(out, "would be overwritten"):
+				return "", errors.New("リポジトリに、取り込む変更と重なる未コミットの変更があります")
+			}
+			if i := strings.LastIndexByte(out, '\n'); i >= 0 {
+				out = out[i+1:]
+			}
+			return "", errors.New("git merge に失敗しました（" + out + "）")
+		}
+	}
+	if _, err := git(ctx, root, "branch", "-D", branch); err != nil {
+		return base, nil // taken in; the leftover branch is harmless
+	}
+	return base, nil
+}
+
+// branchGroup is the steps of a task that committed to the same branch of the same repository.
+type branchGroup struct {
+	root, branch, envID string
+	ids                 []string
+}
+
+func (e *Engine) branchGroups(ctx context.Context, taskID string) ([]branchGroup, error) {
+	open, err := e.Store.OpenBranchSteps(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	var groups []branchGroup
+	for _, st := range open {
+		root, err := git(ctx, st.Repo, "rev-parse", "--show-toplevel")
+		if err != nil {
+			root = "" // the repository is gone
+		} else {
+			root = filepath.FromSlash(root)
+		}
+		found := false
+		for i := range groups {
+			if groups[i].root == root && groups[i].branch == st.Branch {
+				groups[i].ids, found = append(groups[i].ids, st.ID), true
+			}
+		}
+		if !found {
+			groups = append(groups, branchGroup{root, st.Branch, st.EnvID, []string{st.ID}})
+		}
+	}
+	return groups, nil
+}
+
+// landTask takes in every work branch of the task that is still there. Without manual it is Kanbo doing so
+// by itself, which the environment can switch off. What could not be taken in keeps its branch, with the
+// reason noted on its steps; the first such reason is returned.
+func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error {
+	landMu.Lock()
+	defer landMu.Unlock()
+	groups, err := e.branchGroups(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if len(groups) == 0 && manual {
+		return errors.New("取り込むブランチがありません")
+	}
+	var first error
+	for _, g := range groups {
+		if !manual {
+			if env, err := e.Store.GetEnvironment(ctx, g.envID); err == nil && env.ManualMerge {
+				if err := e.Store.SetLanding(ctx, taskID, g.ids, "", "実行環境「"+env.Name+"」は、自動では取り込まない設定です", ""); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		into, err := "", error(errGone)
+		if g.root != "" {
+			into, err = merge(ctx, g.root, g.branch, manual)
+		}
+		switch {
+		case err == nil:
+			err = e.Store.SetLanding(ctx, taskID, g.ids, store.LandMerged, into+" に取り込みました", "変更を取り込みました："+into+" ← "+g.branch)
+		case errors.Is(err, errGone):
+			err = e.Store.SetLanding(ctx, taskID, g.ids, store.LandGone, errGone.Error(), "")
+		default:
+			if first == nil {
+				first = err
+			}
+			err = e.Store.SetLanding(ctx, taskID, g.ids, "", err.Error(), "")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return first
+}
+
+// Land is the human asking for the task's finished work to be taken in.
+func (e *Engine) Land(ctx context.Context, taskID string) error {
+	defer e.OnChange()
+	return e.landTask(ctx, taskID, true)
+}
+
+// Discard is the human throwing the task's unmerged work away: its branches are deleted.
+func (e *Engine) Discard(ctx context.Context, taskID string) error {
+	landMu.Lock()
+	defer landMu.Unlock()
+	defer e.OnChange()
+	groups, err := e.branchGroups(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if len(groups) == 0 {
+		return errors.New("捨てるブランチがありません")
+	}
+	for _, g := range groups {
+		landed, note, activity := store.LandDiscarded, "変更を捨てました", "変更を捨てました："+g.branch
+		if g.root == "" || !hasBranch(ctx, g.root, g.branch) {
+			landed, note, activity = store.LandGone, errGone.Error(), ""
+		} else if inUse(ctx, g.root, g.branch) {
+			return errors.New("このブランチでは、まだステップが作業中です")
+		} else if _, err := git(ctx, g.root, "branch", "-D", g.branch); err != nil {
+			return err
+		}
+		if err := e.Store.SetLanding(ctx, taskID, g.ids, landed, note, activity); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// landFinished is called when all parts of a round are over, before the answer is written. It takes the
+// round's work in when every part succeeded, and says in words what became of the work either way, so the
+// answer can tell the human. It can be repeated: what is already settled is only reported again.
+func (e *Engine) landFinished(ctx context.Context, taskID string, steps []store.Step) (string, error) {
+	open, err := e.Store.OpenBranchSteps(ctx, taskID)
+	if err != nil {
+		return "", err
+	}
+	if len(open) > 0 {
+		failed := false
+		for _, st := range steps {
+			failed = failed || st.Kind == store.StepPart && st.State != store.StepDone
+		}
+		if failed {
+			ids := []string{}
+			for _, st := range open {
+				ids = append(ids, st.ID)
+			}
+			err = e.Store.SetLanding(ctx, taskID, ids, "", "うまくいかなかったステップがあるため、自動では取り込んでいません", "")
+		} else if err = e.landTask(ctx, taskID, false); err != nil && ctx.Err() == nil {
+			err = nil // not taken in; the reason is on the steps
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	if steps, err = e.Store.ListSteps(ctx, taskID); err != nil {
+		return "", err
+	}
+	var lines []string
+	seen := map[string]bool{}
+	for _, st := range steps {
+		if st.Branch == "" || seen[st.Branch+"\n"+st.LandNote] {
+			continue
+		}
+		seen[st.Branch+"\n"+st.LandNote] = true
+		line := "作業用ブランチ " + st.Branch + "：" + st.LandNote
+		if st.Landed == "" {
+			line += "。変更はブランチに残っています。ユーザーは Kanbo の画面で「取り込む」か「捨てる」を選べます"
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n"), nil
+}

@@ -128,7 +128,7 @@ func run(port, dbPath, triageAgent, workAgent string) error {
 		categories = append(categories, server.Category{Key: c.Key, Label: c.Label})
 	}
 	srv := &http.Server{
-		Handler: (&server.Server{Store: st, Hub: hub, Wake: eng.Wake, UI: web.FS(), Port: port,
+		Handler: (&server.Server{Store: st, Hub: hub, Wake: eng.Wake, UI: web.FS(), Port: port, Branches: eng,
 			Agents: reg, DefaultTriage: triageAgent, DefaultWork: workAgent, Categories: categories, Notifier: notifier}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

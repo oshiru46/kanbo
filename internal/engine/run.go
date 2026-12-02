@@ -17,8 +17,8 @@ import (
 )
 
 // Running a coding step for real: the agent works in a git worktree of the repository, on a work branch of
-// its own, and Kanbo commits what it changed there. The user's own checkout is never touched; taking the
-// branch in (merge, cherry-pick) is left to the user.
+// its own, and Kanbo commits what it changed there. The user's own checkout is not touched while the agent
+// works; the branch is taken in once the task's parts are done (see land.go).
 
 //go:embed prompts/code.md
 var codePrompt string
@@ -148,6 +148,12 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any)
 	say("作業用フォルダを用意します（ブランチ " + branch + "）")
 	if _, err := git(ctx, t.root, add...); err != nil {
 		return fail("作業用のフォルダを用意できませんでした（" + err.Error() + "）")
+	}
+	if !existed {
+		// Remember where the work started: that is where it is taken in when it is done.
+		if base, err := git(ctx, t.root, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil && base != "" {
+			git(ctx, t.root, "config", "branch."+branch+"."+baseKey, base)
+		}
 	}
 	before, err := git(ctx, wt, "rev-parse", "HEAD")
 	keep := false // keep the worktree: it holds changes that could not be committed

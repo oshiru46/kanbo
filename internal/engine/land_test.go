@@ -1,0 +1,165 @@
+package engine
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"kanbo/internal/store"
+)
+
+// landing sets up the user's own coding request in an environment that runs without asking, lets it run to
+// its answer while during happens to the repository, and returns the step that ran.
+func landing(t *testing.T, env store.Environment, fail bool, during func(repo string)) (*harness, string, store.Step) {
+	t.Helper()
+	repo := newRepo(t)
+	env.Workdirs, env.AutoRun = []string{filepath.Dir(repo)}, true
+	h, coder, _ := codingHarness(t, repo, env, workOut("終わりました", "", ""))
+	coder.fail = fail
+	if during != nil {
+		coder.during = func() { during(repo) }
+	}
+	h.addSelf("リポジトリにメモを足して")
+	h.drainAll()
+	steps := h.steps()
+	if len(steps) != 3 || steps[1].Branch == "" || steps[2].State != store.StepDone {
+		t.Fatalf("steps: %s", stepSummary(steps))
+	}
+	return h, repo, steps[1]
+}
+
+func mustGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := git(context.Background(), dir, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func commitFile(t *testing.T, repo, name, text string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(repo, name), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "add", "-A")
+	mustGit(t, repo, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", name)
+}
+
+func openBranches(t *testing.T, h *harness) []store.OpenBranch {
+	t.Helper()
+	open, err := h.st.ListOpenBranches(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return open
+}
+
+// The user committed something else meanwhile: the work is merged, and both changes are there.
+func TestLandingMergesWhenBothSidesMoved(t *testing.T) {
+	h, repo, run := landing(t, store.Environment{}, false, func(repo string) { commitFile(t, repo, "OTHER.md", "mine\n") })
+	for _, name := range []string{"NOTES.md", "OTHER.md"} {
+		if _, err := os.Stat(filepath.Join(repo, name)); err != nil {
+			t.Errorf("%s must be in the checkout: %v", name, err)
+		}
+	}
+	if run.Landed != store.LandMerged || len(openBranches(t, h)) != 0 || mustGit(t, repo, "status", "--porcelain") != "" {
+		t.Errorf("landed %q (%s)", run.Landed, run.LandNote)
+	}
+}
+
+// The user moved to another branch meanwhile: the branch the work started from is moved forward without
+// touching the files that are checked out.
+func TestLandingIntoABranchThatIsNotCheckedOut(t *testing.T) {
+	base := ""
+	_, repo, run := landing(t, store.Environment{}, false, func(repo string) {
+		base = mustGit(t, repo, "symbolic-ref", "--short", "HEAD")
+		mustGit(t, repo, "checkout", "-q", "-b", "elsewhere")
+	})
+	if got := mustGit(t, repo, "show", base+":NOTES.md"); got != "memo" || run.Landed != store.LandMerged {
+		t.Errorf("on %s: %q, landed %q (%s)", base, got, run.Landed, run.LandNote)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "NOTES.md")); !os.IsNotExist(err) {
+		t.Errorf("the checked-out branch must be left alone: %v", err)
+	}
+}
+
+// A conflict leaves the repository as it was and the branch waiting for the human, who can throw it away.
+func TestConflictLeavesTheBranchForTheHuman(t *testing.T) {
+	ctx := context.Background()
+	h, repo, run := landing(t, store.Environment{}, false, func(repo string) { commitFile(t, repo, "NOTES.md", "mine\n") })
+	if got, _ := os.ReadFile(filepath.Join(repo, "NOTES.md")); string(got) != "mine\n" || mustGit(t, repo, "status", "--porcelain") != "" {
+		t.Fatalf("the checkout must be as the user left it: %q", got)
+	}
+	open := openBranches(t, h)
+	if run.Landed != "" || len(open) != 1 || !strings.Contains(open[0].Note, "衝突") || !strings.Contains(open[0].Note, "NOTES.md") {
+		t.Fatalf("landed %q, open: %+v", run.Landed, open)
+	}
+	if in := h.llm.calls[len(h.llm.calls)-1].Input; !strings.Contains(in, "衝突") {
+		t.Errorf("the answer must be told about the conflict: %s", in)
+	}
+	if err := h.eng.Land(ctx, run.TaskID); err == nil || !strings.Contains(err.Error(), "衝突") {
+		t.Errorf("taking it in by hand must fail the same way: %v", err)
+	}
+	if err := h.eng.Discard(ctx, run.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if out := mustGit(t, repo, "branch", "--list", "kanbo/*"); out != "" || len(openBranches(t, h)) != 0 || h.steps()[1].Landed != store.LandDiscarded {
+		t.Errorf("the branch must be gone: %q", out)
+	}
+	if err := h.eng.Discard(ctx, run.TaskID); err == nil {
+		t.Error("there is nothing left to discard")
+	}
+}
+
+// A file the user has not committed is never overwritten; once it is out of the way the work can be taken in.
+func TestUncommittedChangesAreNotOverwritten(t *testing.T) {
+	ctx := context.Background()
+	h, repo, run := landing(t, store.Environment{}, false, func(repo string) {
+		if err := os.WriteFile(filepath.Join(repo, "NOTES.md"), []byte("draft\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+	open := openBranches(t, h)
+	if got, _ := os.ReadFile(filepath.Join(repo, "NOTES.md")); string(got) != "draft\n" || len(open) != 1 || !strings.Contains(open[0].Note, "未コミット") {
+		t.Fatalf("file: %q, open: %+v", got, open)
+	}
+	if err := os.Remove(filepath.Join(repo, "NOTES.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.Land(ctx, run.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(repo, "NOTES.md")); string(got) != "memo\n" || len(openBranches(t, h)) != 0 {
+		t.Errorf("file after taking it in: %q", got)
+	}
+}
+
+// Work of a task with a failed step is not taken in by itself.
+func TestFailedStepIsNotTakenIn(t *testing.T) {
+	h, repo, run := landing(t, store.Environment{}, true, nil)
+	open := openBranches(t, h)
+	if _, err := os.Stat(filepath.Join(repo, "NOTES.md")); !os.IsNotExist(err) || run.Landed != "" || len(open) != 1 || !strings.Contains(open[0].Note, "うまくいかなかった") {
+		t.Fatalf("stat: %v, landed %q, open: %+v", err, run.Landed, open)
+	}
+}
+
+// An environment can be set to leave taking the work in to the human; a branch deleted by hand is noticed.
+func TestManualMerge(t *testing.T) {
+	ctx := context.Background()
+	h, repo, run := landing(t, store.Environment{ManualMerge: true}, false, nil)
+	open := openBranches(t, h)
+	if _, err := os.Stat(filepath.Join(repo, "NOTES.md")); !os.IsNotExist(err) || len(open) != 1 || !strings.Contains(open[0].Note, "自動では取り込まない") {
+		t.Fatalf("stat: %v, open: %+v", err, open)
+	}
+	mustGit(t, repo, "merge", "-q", run.Branch)
+	mustGit(t, repo, "branch", "-D", run.Branch)
+	if err := h.eng.Land(ctx, run.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.steps()[1].Landed; got != store.LandGone || len(openBranches(t, h)) != 0 {
+		t.Errorf("landed: %q", got)
+	}
+}

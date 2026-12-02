@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 
 	"kanbo/internal/store"
@@ -20,6 +21,7 @@ func (s *Server) environmentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/steps/{id}/environment", s.setStepEnvironment)
 	mux.HandleFunc("POST /api/steps/{id}/decision", s.decideStep)
 	mux.HandleFunc("GET /api/steps/{id}/log", s.stepLog)
+	mux.HandleFunc("POST /api/tasks/{id}/branch", s.settleBranch)
 	mux.HandleFunc("GET /api/route", s.tryRoute)
 }
 
@@ -136,6 +138,38 @@ func (s *Server) decideStep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.changed()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// Branches is the part of the engine that settles what a task left on its work branch.
+type Branches interface {
+	Land(ctx context.Context, taskID string) error
+	Discard(ctx context.Context, taskID string) error
+}
+
+// settleBranch is the human deciding about work that was not taken in by itself: merge it, or delete it.
+func (s *Server) settleBranch(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Action string `json:"action"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if s.Branches == nil || (in.Action != "merge" && in.Action != "discard") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "action must be merge or discard"})
+		return
+	}
+	do := s.Branches.Land
+	if in.Action == "discard" {
+		do = s.Branches.Discard
+	}
+	// The reason (a conflict, overlapping changes) is for the human to read; nothing was changed.
+	if err := do(r.Context(), r.PathValue("id")); err != nil {
+		s.Hub.Notify()
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	s.Hub.Notify()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

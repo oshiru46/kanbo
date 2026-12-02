@@ -45,7 +45,10 @@ type Environment struct {
 	AllowShell bool `json:"allow_shell"`
 	// PushRepos are the repositories (or folders of repositories) whose work branch may be pushed.
 	PushRepos []string `json:"push_repos"`
-	CreatedAt int64    `json:"created_at"`
+	// ManualMerge keeps finished work on its branch until the human takes it in. Off (the default), Kanbo
+	// merges it into the branch it started from as soon as the task's steps are done.
+	ManualMerge bool  `json:"manual_merge"`
+	CreatedAt   int64 `json:"created_at"`
 }
 
 // Rule sends matching coding steps to an environment. Every condition that is set must hold; an empty
@@ -64,13 +67,13 @@ type Rule struct {
 	Enabled bool   `json:"enabled"`
 }
 
-const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at,auto_run,allow_shell,push_repos`
+const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at,auto_run,allow_shell,push_repos,manual_merge`
 
 func scanEnv(row interface{ Scan(...any) error }) (Environment, error) {
 	var e Environment
 	var dirs, push string
 	err := row.Scan(&e.ID, &e.Name, &e.Kind, &e.Target, &e.Agent, &dirs, &e.MaxParallel, &e.Enabled, &e.Default, &e.Auto, &e.CreatedAt,
-		&e.AutoRun, &e.AllowShell, &push)
+		&e.AutoRun, &e.AllowShell, &push, &e.ManualMerge)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, ErrNotFound
 	}
@@ -165,14 +168,14 @@ func (s *Store) SaveEnvironment(ctx context.Context, e Environment) (Environment
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if e.ID == "" {
 			e.ID, e.CreatedAt = newID("env"), nowMS()
-			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				e.ID, e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.Auto, e.CreatedAt,
-				e.AutoRun, e.AllowShell, string(push)); err != nil {
+				e.AutoRun, e.AllowShell, string(push), e.ManualMerge); err != nil {
 				return err
 			}
 		} else {
-			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=?, auto_run=?, allow_shell=?, push_repos=? WHERE id=?`,
-				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.AutoRun, e.AllowShell, string(push), e.ID)
+			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=?, auto_run=?, allow_shell=?, push_repos=?, manual_merge=? WHERE id=?`,
+				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.ID)
 			if err != nil {
 				return err
 			}

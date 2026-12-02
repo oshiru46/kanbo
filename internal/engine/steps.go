@@ -292,6 +292,14 @@ func (e *Engine) step(ctx context.Context, stepID string) error {
 	}
 
 	if st.Kind == store.StepFinal {
+		// Every part is over: take the finished work in, so that the human does not have to.
+		landed, err := e.landFinished(ctx, st.TaskID, steps)
+		if err != nil {
+			return err
+		}
+		if landed != "" {
+			inputs = append(inputs, stepResult{"変更の取り込み（Kanbo が行った結果）", store.StepDone, landed, ""})
+		}
 		out, err := e.answer(ctx, d, inputs)
 		if err != nil {
 			return err

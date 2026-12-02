@@ -116,6 +116,8 @@ type WaitingStep struct {
 	// AllowShell and WillPush say what the run may do beyond changing files in the work folder.
 	AllowShell bool `json:"allow_shell"`
 	WillPush   bool `json:"will_push"`
+	// WillMerge: the changes are taken into the user's branch by themselves once the task's steps are done.
+	WillMerge bool `json:"will_merge"`
 }
 
 // ListWaitingSteps returns the steps waiting for approval, oldest first.
@@ -151,7 +153,7 @@ func (s *Store) ListWaitingSteps(ctx context.Context) ([]WaitingStep, error) {
 			w := WaitingStep{Step: st, TaskTitle: titles[i]}
 			for _, e := range envs {
 				if e.ID == st.EnvID {
-					w.EnvName, w.AllowShell = e.Name, e.AllowShell
+					w.EnvName, w.AllowShell, w.WillMerge = e.Name, e.AllowShell, !e.ManualMerge
 					for _, p := range e.PushRepos {
 						w.WillPush = w.WillPush || Under(st.Repo, p)
 					}

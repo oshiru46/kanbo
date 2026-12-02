@@ -68,6 +68,8 @@ type Server struct {
 	UI            fs.FS
 	// Notifier shows desktop notifications; nil where they are not available.
 	Notifier notify.Notifier
+	// Branches takes in or throws away the work a task left on its branch; nil where steps are not run.
+	Branches Branches
 	// Categories are the kinds of work a step can have, for the graph's filter.
 	Categories []Category
 	// Port the server listens on; used to reject requests addressed to any other host.
@@ -189,7 +191,12 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": events, "tasks": tasks, "activity": activity, "waiting_steps": waiting})
+	branches, err := s.Store.ListOpenBranches(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": events, "tasks": tasks, "activity": activity, "waiting_steps": waiting, "open_branches": branches})
 }
 
 func (s *Server) addEvent(w http.ResponseWriter, r *http.Request) {

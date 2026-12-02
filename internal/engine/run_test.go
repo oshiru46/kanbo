@@ -18,6 +18,10 @@ import (
 type fakeCoder struct {
 	files map[string]string
 	calls []llm.CodeRequest
+	// during runs while the agent is working: what the user does to the repository meanwhile.
+	during func()
+	// fail makes the agent report that it did not reach the goal.
+	fail bool
 }
 
 func (f *fakeCoder) CanCode(string) bool { return true }
@@ -32,7 +36,10 @@ func (f *fakeCoder) Code(_ context.Context, req llm.CodeRequest) (llm.Response, 
 	if req.Progress != nil {
 		req.Progress("Write NOTES.md")
 	}
-	b, _ := json.Marshal(partReply("NOTES.md を足しました", true))
+	if f.during != nil {
+		f.during()
+	}
+	b, _ := json.Marshal(partReply("NOTES.md を足しました", !f.fail))
 	return llm.Response{JSON: b}, nil
 }
 
@@ -74,7 +81,8 @@ func codingHarness(t *testing.T, repo string, env store.Environment, replies ...
 	return h, coder, saved
 }
 
-// A coding step that can run waits for the human, then changes files on a work branch and nowhere else.
+// A coding step that can run waits for the human, then changes files on a work branch; when the task's
+// parts are done, the branch is taken into the user's branch and removed.
 func TestCodingStepRunsAfterApproval(t *testing.T) {
 	repo := newRepo(t)
 	h, coder, _ := codingHarness(t, repo, store.Environment{Workdirs: []string{filepath.Dir(repo)}}, workOut("メモを足しました", "", ""))
@@ -107,12 +115,15 @@ func TestCodingStepRunsAfterApproval(t *testing.T) {
 	if len(coder.calls) != 1 || coder.calls[0].AllowShell || !strings.HasPrefix(coder.calls[0].Dir, h.eng.WorkRoot) {
 		t.Fatalf("coder calls: %+v", coder.calls)
 	}
-	// The change is on the work branch; the user's checkout is as it was and the worktree is gone.
-	if got, err := git(ctx, repo, "show", branch+":NOTES.md"); err != nil || got != "memo" {
-		t.Errorf("file on the branch: %q %v", got, err)
+	// The change was taken in: it is in the user's checkout, and the work branch and the worktree are gone.
+	if got, err := os.ReadFile(filepath.Join(repo, "NOTES.md")); err != nil || string(got) != "memo\n" {
+		t.Errorf("file in the checkout: %q %v", got, err)
 	}
-	if _, err := os.Stat(filepath.Join(repo, "NOTES.md")); !os.IsNotExist(err) {
-		t.Errorf("the checkout was touched: %v", err)
+	if out, _ := git(ctx, repo, "branch", "--list", "kanbo/*"); out != "" || run.Landed != store.LandMerged {
+		t.Errorf("the work branch must be gone: %q, landed %q (%s)", out, run.Landed, run.LandNote)
+	}
+	if in := h.llm.calls[len(h.llm.calls)-1].Input; !strings.Contains(in, "に取り込みました") {
+		t.Errorf("the answer must be told that the change was taken in: %s", in)
 	}
 	if _, err := os.Stat(coder.calls[0].Dir); !os.IsNotExist(err) {
 		t.Errorf("the worktree was left behind: %v", err)

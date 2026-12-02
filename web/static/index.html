@@ -268,12 +268,27 @@ function renderLists() {
       <small class="body">${esc(w.environment_name)} · ${esc(w.repo)}${runNotes(w)}</small>
       <div class="row" style="margin-top:6px"><button class="primary" data-step-allow="${esc(w.id)}">実行する</button><button data-step-refuse="${esc(w.id)}">見送る</button><button data-open="${esc(w.task_id)}">タスクを見る</button></div>
     </div>`).join('');
-  $('#tasks').innerHTML = (waiting ? `<h2>実行の承認待ち</h2>${waiting}<h2 style="margin-top:18px">タスク</h2>` : '') + (soon.length ? `<h2>期限が近い（${SOON_DAYS}日以内）</h2>${soon.map(card).join('')}<h2 style="margin-top:18px">そのほか</h2>` : '')
+  // Finished work Kanbo could not take in by itself: the human decides.
+  const branches = (state.open_branches || []).map(b => `
+    <div class="item">
+      <div class="row"><small>${esc(b.task_title)}</small><div class="spacer"></div>${pill(['取り込み待ち', 'wait'])}</div>
+      <div>${esc(b.note || '変更がブランチに残っています')}</div>
+      <small class="body">${esc(b.repo)} · ${esc(b.branch)}</small>
+      <div class="row" style="margin-top:6px"><button class="primary" data-branch-merge="${esc(b.task_id)}">取り込む</button><button data-branch-discard="${esc(b.task_id)}">捨てる</button><button data-open="${esc(b.task_id)}">タスクを見る</button></div>
+    </div>`).join('');
+  $('#tasks').innerHTML = (waiting ? `<h2>実行の承認待ち</h2>${waiting}` : '') + (branches ? `<h2${waiting ? ' style="margin-top:18px"' : ''}>取り込み待ちの変更</h2>${branches}` : '') + (waiting || branches ? '<h2 style="margin-top:18px">タスク</h2>' : '') + (soon.length ? `<h2>期限が近い（${SOON_DAYS}日以内）</h2>${soon.map(card).join('')}<h2 style="margin-top:18px">そのほか</h2>` : '')
     + (rest.map(card).join('') || (soon.length ? '' : '<div class="empty">タスクはありません。</div>'));
 }
 
+// What became of the changes a step committed to its work branch.
+function landing(s) {
+  if (s.landed) return `<small>変更：${esc(s.land_note)}（作業用ブランチ <code>${esc(s.branch)}</code>）</small>`;
+  return `<div class="notice ${s.land_note ? 'warn' : ''}">変更は作業用ブランチ <code>${esc(s.branch)}</code> にあります。${s.land_note ? 'まだ取り込んでいません：' + esc(s.land_note) + '。' : 'タスクのステップがすべて終わると、自動で取り込みます。'}
+    <div class="row" style="margin-top:6px"><button data-branch-merge="${esc(s.task_id)}">今すぐ取り込む</button><button data-branch-discard="${esc(s.task_id)}">捨てる</button></div></div>`;
+}
+
 // What a run may do beyond changing files in its work folder, as a short warning.
-const runNotes = w => (w.allow_shell ? ' · コマンドを実行します' : '') + (w.will_push ? ' · 作業用ブランチを push します' : '');
+const runNotes = w => (w.allow_shell ? ' · コマンドを実行します' : '') + (w.will_push ? ' · 作業用ブランチを push します' : '') + (w.will_merge ? ' · 終わったら自動で取り込みます' : '');
 
 // Agent picker shown next to the re-run buttons. "keep" sends no change; "" returns the task to the default.
 const KEEP = 'keep';
@@ -472,7 +487,7 @@ function renderGraph() {
       <div class="row"><select id="stepEnv" aria-label="実行環境" style="flex:1;min-width:0"><option value="">未定</option>${graph.environments.map(e => `<option value="${esc(e.id)}" ${e.id === s.environment_id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select><button data-step-env>変更</button></div>
       <small>${esc(s.environment_note)}${s.repo ? ' · 場所：' + esc(s.repo) : ''}</small>
       ${s.state === 'approval' ? `<div class="notice warn">このステップは、実行するとリポジトリの作業用ブランチでファイルを書き換えます。<div class="row" style="margin-top:6px"><button class="primary" data-step-allow="${esc(s.id)}">実行する</button><button data-step-refuse="${esc(s.id)}">見送る</button></div></div>` : ''}
-      ${s.branch ? `<small>ブランチ：<code>${esc(s.branch)}</code>（取り込むときは、リポジトリで <code>git merge ${esc(s.branch)}</code>）</small>` : ''}` : ''}
+      ${s.branch ? landing(s) : ''}` : ''}
     ${s.instructions ? `<h3>指示</h3><div class="text">${esc(s.instructions)}</div>` : ''}
     ${s.error ? `<div class="notice bad">${esc(s.error)}</div>` : ''}
     ${s.result ? `<h3>結果</h3><div class="text">${linkify(s.result)}</div>` : ''}
@@ -566,6 +581,8 @@ function renderEnvs() {
       <small>オンでも、人から届いた文面を含むタスクは必ず承認待ちになります。</small>
       <label class="row" style="gap:5px"><input type="checkbox" data-f="allow_shell" ${e.allow_shell ? 'checked' : ''}> コマンドの実行を許可する</label>
       <small>テストやビルドを実行できます。コマンドは作業フォルダの外にも届きます。</small>
+      <label class="row" style="gap:5px"><input type="checkbox" data-f="manual_merge" ${e.manual_merge ? 'checked' : ''}> 変更を自動で取り込まない</label>
+      <small>オフのとき、タスクのステップがすべて成功すると、変更を元のブランチに自動で取り込みます。衝突などで取り込めないときだけ、タスクの一覧に出ます。</small>
       <label>push してよいリポジトリ（1行に1つ。空なら push しない。push するのは作業用ブランチだけ）<textarea data-f="push_repos" style="min-height:40px" placeholder="例：D:\\workspace\\kanbo">${esc((e.push_repos || []).join('\n'))}</textarea></label>
       <div class="row"><div class="spacer"></div><button data-env-save>保存</button><button data-env-delete>削除</button></div>
     </div>`).join('') || '<div class="empty">実行環境がありません。コーディングのステップは実行先が決まりません。</div>';
@@ -616,6 +633,16 @@ document.addEventListener('click', e => {
   if (mem && e.target.closest('[data-memory-delete]')) { showError(null); return api('DELETE', '/api/memories/' + encodeURIComponent(mem.dataset.memory), {}).then(loadMemory).catch(showError); }
   const forget = e.target.closest('[data-forget]');
   if (forget) { showError(null); renderedKey = ''; return api('DELETE', '/api/memories/' + encodeURIComponent(forget.dataset.forget), {}).then(refresh).catch(showError); }
+  const settle = e.target.closest('[data-branch-merge],[data-branch-discard]');
+  if (settle) {
+    const merge = settle.hasAttribute('data-branch-merge');
+    if (!merge && !confirm('このタスクの作業用ブランチを削除します。取り込んでいない変更は失われます。')) return;
+    showError(null);
+    const again = () => view === 'graph' ? loadGraph() : refresh();
+    // On a refusal the reason is also noted on the branch, so the screen is reloaded either way.
+    return api('POST', `/api/tasks/${encodeURIComponent(merge ? settle.dataset.branchMerge : settle.dataset.branchDiscard)}/branch`, { action: merge ? 'merge' : 'discard' })
+      .then(again, err => { showError(err); return again(); });
+  }
   const decide = e.target.closest('[data-step-allow],[data-step-refuse]');
   if (decide) {
     showError(null);

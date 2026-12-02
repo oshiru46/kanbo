@@ -73,8 +73,12 @@ type Step struct {
 	Approved bool `json:"approved"`
 	// Branch is the work branch the step committed to and Diff what it changed there. Both are empty for
 	// a step that changed nothing.
-	Branch     string `json:"branch"`
-	Diff       string `json:"diff"`
+	Branch string `json:"branch"`
+	Diff   string `json:"diff"`
+	// Landed says what became of the work branch: "" while it is still there, else LandMerged, LandDiscarded
+	// or LandGone. LandNote says it in words, or why the branch was not taken in by itself.
+	Landed     string `json:"landed"`
+	LandNote   string `json:"land_note"`
 	State      string `json:"state"`
 	Result     string `json:"result"`
 	Error      string `json:"error"`
@@ -87,13 +91,13 @@ func (s Step) terminal() bool {
 	return s.State == StepDone || s.State == StepFailed || s.State == StepSkipped || s.State == StepCancelled
 }
 
-const stepCols = `id,task_id,rev,seq,kind,title,category,instructions,depends,resource,state,result,error,created_at,started_at,finished_at,repo,env_id,env_note,agent,approved,branch,diff`
+const stepCols = `id,task_id,rev,seq,kind,title,category,instructions,depends,resource,state,result,error,created_at,started_at,finished_at,repo,env_id,env_note,agent,approved,branch,diff,landed,land_note`
 
 func scanStep(row interface{ Scan(...any) error }) (Step, error) {
 	var s Step
 	var deps string
 	err := row.Scan(&s.ID, &s.TaskID, &s.Rev, &s.Seq, &s.Kind, &s.Title, &s.Category, &s.Instructions, &deps, &s.Resource,
-		&s.State, &s.Result, &s.Error, &s.CreatedAt, &s.StartedAt, &s.FinishedAt, &s.Repo, &s.EnvID, &s.EnvNote, &s.Agent, &s.Approved, &s.Branch, &s.Diff)
+		&s.State, &s.Result, &s.Error, &s.CreatedAt, &s.StartedAt, &s.FinishedAt, &s.Repo, &s.EnvID, &s.EnvNote, &s.Agent, &s.Approved, &s.Branch, &s.Diff, &s.Landed, &s.LandNote)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, ErrNotFound
 	}
@@ -143,9 +147,9 @@ func (s *Store) ListSteps(ctx context.Context, taskID string) ([]Step, error) {
 
 func insertStep(ctx context.Context, tx *sql.Tx, st Step) error {
 	deps, _ := json.Marshal(st.Depends)
-	_, err := tx.ExecContext(ctx, `INSERT INTO steps(`+stepCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := tx.ExecContext(ctx, `INSERT INTO steps(`+stepCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		st.ID, st.TaskID, st.Rev, st.Seq, st.Kind, st.Title, st.Category, st.Instructions, string(deps), st.Resource,
-		st.State, st.Result, st.Error, st.CreatedAt, st.StartedAt, st.FinishedAt, st.Repo, st.EnvID, st.EnvNote, st.Agent, st.Approved, st.Branch, st.Diff)
+		st.State, st.Result, st.Error, st.CreatedAt, st.StartedAt, st.FinishedAt, st.Repo, st.EnvID, st.EnvNote, st.Agent, st.Approved, st.Branch, st.Diff, st.Landed, st.LandNote)
 	return err
 }
 
