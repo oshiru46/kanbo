@@ -1,0 +1,134 @@
+package server
+
+import (
+	"net/http"
+
+	"kanbo/internal/store"
+)
+
+// Execution environments and routing rules: where coding steps are meant to run, and how that is decided.
+
+func (s *Server) environmentRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/environments", s.listEnvironments)
+	mux.HandleFunc("POST /api/environments", s.saveEnvironment)
+	mux.HandleFunc("PUT /api/environments/{id}", s.saveEnvironment)
+	mux.HandleFunc("DELETE /api/environments/{id}", s.deleteEnvironment)
+	mux.HandleFunc("POST /api/rules", s.saveRule)
+	mux.HandleFunc("PUT /api/rules/{id}", s.saveRule)
+	mux.HandleFunc("DELETE /api/rules/{id}", s.deleteRule)
+	mux.HandleFunc("POST /api/rules/{id}/move", s.moveRule)
+	mux.HandleFunc("PUT /api/steps/{id}/environment", s.setStepEnvironment)
+	mux.HandleFunc("GET /api/route", s.tryRoute)
+}
+
+func (s *Server) listEnvironments(w http.ResponseWriter, r *http.Request) {
+	envs, rules, err := s.Store.Routing(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"environments": envs, "rules": rules})
+}
+
+// validAgent reports whether spec is empty or names an installed agent; it answers the request if not.
+func (s *Server) validAgent(w http.ResponseWriter, spec string) bool {
+	if spec == "" {
+		return true
+	}
+	if err := s.Agents.Validate(spec); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return false
+	}
+	return true
+}
+
+func (s *Server) saveEnvironment(w http.ResponseWriter, r *http.Request) {
+	var in store.Environment
+	if !readJSON(w, r, &in) || !s.validAgent(w, in.Agent) {
+		return
+	}
+	in.ID = r.PathValue("id") // empty on POST: create
+	env, err := s.Store.SaveEnvironment(r.Context(), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.Hub.Notify()
+	writeJSON(w, http.StatusOK, map[string]any{"environment": env})
+}
+
+func (s *Server) deleteEnvironment(w http.ResponseWriter, r *http.Request) {
+	if err := s.Store.DeleteEnvironment(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.Hub.Notify()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) saveRule(w http.ResponseWriter, r *http.Request) {
+	var in store.Rule
+	if !readJSON(w, r, &in) || !s.validAgent(w, in.Agent) {
+		return
+	}
+	in.ID = r.PathValue("id")
+	rule, err := s.Store.SaveRule(r.Context(), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.Hub.Notify()
+	writeJSON(w, http.StatusOK, map[string]any{"rule": rule})
+}
+
+func (s *Server) deleteRule(w http.ResponseWriter, r *http.Request) {
+	if err := s.Store.DeleteRule(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.Hub.Notify()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) moveRule(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Up bool `json:"up"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if err := s.Store.MoveRule(r.Context(), r.PathValue("id"), in.Up); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.Hub.Notify()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// setStepEnvironment is the human overriding where a step runs.
+func (s *Server) setStepEnvironment(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		EnvID string `json:"environment_id"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if err := s.Store.SetStepEnvironment(r.Context(), r.PathValue("id"), in.EnvID); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.Hub.Notify()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// tryRoute answers "where would a coding step with this repository and text go?", for checking rules
+// while writing them. Nothing is stored.
+func (s *Server) tryRoute(w http.ResponseWriter, r *http.Request) {
+	envs, rules, err := s.Store.Routing(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	q := r.URL.Query()
+	writeJSON(w, http.StatusOK, store.PickRoute(envs, rules, q.Get("text"), q.Get("repo")))
+}

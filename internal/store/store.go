@@ -156,6 +156,29 @@ CREATE TABLE IF NOT EXISTS steps (
 );
 CREATE INDEX IF NOT EXISTS steps_task ON steps(task_id, rev);
 CREATE INDEX IF NOT EXISTS steps_resource ON steps(resource, state);
+CREATE TABLE IF NOT EXISTS environments (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  target TEXT NOT NULL DEFAULT '',
+  agent TEXT NOT NULL DEFAULT '',
+  workdirs TEXT NOT NULL DEFAULT '[]',
+  max_parallel INTEGER NOT NULL DEFAULT 1,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  auto INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS routing_rules (
+  id TEXT PRIMARY KEY,
+  position INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  path_prefix TEXT NOT NULL DEFAULT '',
+  keywords TEXT NOT NULL DEFAULT '',
+  environment_id TEXT NOT NULL,
+  agent TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1
+);
 CREATE TABLE IF NOT EXISTS notifications (
   key TEXT PRIMARY KEY,
   task_id TEXT NOT NULL,
@@ -178,6 +201,9 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"tasks", "plan_rev", "INTEGER NOT NULL DEFAULT 0"},
 	{"tasks", "category", "TEXT NOT NULL DEFAULT ''"},
 	{"tasks", "round_sources", "TEXT NOT NULL DEFAULT ''"},
+	{"steps", "repo", "TEXT NOT NULL DEFAULT ''"},
+	{"steps", "env_id", "TEXT NOT NULL DEFAULT ''"},
+	{"steps", "env_note", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func migrate(db *sql.DB) error {

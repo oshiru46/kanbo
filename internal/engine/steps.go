@@ -41,6 +41,7 @@ const maxPlanParts = 6
 // workAnswer is the model's answer to the work prompt: either a direct result or a plan.
 type workAnswer struct {
 	Category   string    `json:"category"`
+	Repo       string    `json:"repo"`
 	Plan       []planOut `json:"plan"`
 	DueDate    string    `json:"due_date"`
 	Deadline   string    `json:"deadline"`
@@ -60,6 +61,7 @@ type planOut struct {
 	Category     string `json:"category"`
 	Instructions string `json:"instructions"`
 	Resource     string `json:"resource"`
+	Repo         string `json:"repo"`
 	DependsOn    []struct {
 		Key  string `json:"key"`
 		Need string `json:"need"`
@@ -80,6 +82,13 @@ func planParts(plan []planOut) []store.PlanPart {
 		keys[key] = true
 		part := store.PlanPart{Key: key, Title: truncate(title, 60), Category: category(p.Category),
 			Instructions: strings.TrimSpace(p.Instructions), Resource: truncate(strings.ToLower(strings.TrimSpace(p.Resource)), 40)}
+		if part.Category == store.CategoryCoding {
+			part.Repo = strings.TrimSpace(p.Repo)
+			// Steps working in the same repository must not run at once, whether or not the plan said so.
+			if part.Repo != "" && part.Resource == "" {
+				part.Resource = store.RepoResource(part.Repo)
+			}
+		}
 		for _, d := range p.DependsOn {
 			need := store.NeedSuccess
 			if d.Need == store.NeedFinished {
@@ -123,6 +132,12 @@ func hasCycle(parts []store.PlanPart) bool {
 		}
 	}
 	return len(done) != len(parts)
+}
+
+// workspace is a folder the model may name as the place a coding step works in.
+type workspace struct {
+	Path        string `json:"path"`
+	Environment string `json:"environment"`
 }
 
 // stepResult is what a later step is told about an earlier one.
@@ -185,10 +200,27 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 		return err
 	}
 	// A plan is only taken when it really splits the work and nothing has to be asked first.
+	envs, rules, err := e.Store.Routing(ctx)
+	if err != nil {
+		return err
+	}
 	if parts := planParts(out.Plan); len(parts) >= 2 && strings.TrimSpace(out.Question) == "" {
+		for i, p := range parts {
+			if p.Category == store.CategoryCoding {
+				parts[i].Route = store.PickRoute(envs, rules, p.Title+"\n"+p.Instructions, p.Repo)
+			}
+		}
 		return e.Store.CreatePlan(ctx, root.ID, category(out.Category), parts)
 	}
-	return e.saveAnswer(ctx, taskID, root.ID, out, basedOn)
+	if err := e.saveAnswer(ctx, taskID, root.ID, out, basedOn); err != nil {
+		return err
+	}
+	if category(out.Category) != store.CategoryCoding {
+		return nil
+	}
+	// A coding task answered in one step is routed too, so the graph shows where it would run.
+	repo := strings.TrimSpace(out.Repo)
+	return e.Store.RouteStep(ctx, root.ID, repo, store.PickRoute(envs, rules, out.Title+"\n"+out.Summary, repo))
 }
 
 // step runs one part or the final step of a plan. The job is only claimed once the step's dependencies are
@@ -315,11 +347,25 @@ func (e *Engine) answer(ctx context.Context, d store.TaskDetail, results []stepR
 		PreviousDraft    string        `json:"previous_draft"`
 		PastTasks        []pastTask    `json:"past_tasks"`
 		StepResults      []stepResult  `json:"step_results"`
+		Workspaces       []workspace   `json:"workspaces"`
 	}{Today: e.today(), MayPlan: results == nil, Due: d.Task.Due, DueSetBy: dueSetBy(d.Task),
 		Title: d.Task.Title, NeedsReply: d.Task.NeedsReply, Sources: []sourceInput{}, Conversation: []msg{},
 		PreviousResearch: d.Task.Research, PreviousDraft: d.Task.Draft, PastTasks: []pastTask{}, StepResults: []stepResult{}}
 	if results != nil {
 		in.StepResults = results
+	}
+	// The folders of the registered execution environments: how the model learns where repositories are.
+	envs, _, err := e.Store.Routing(ctx)
+	if err != nil {
+		return workAnswer{}, err
+	}
+	in.Workspaces = []workspace{}
+	for _, env := range envs {
+		for _, dir := range env.Workdirs {
+			if env.Enabled {
+				in.Workspaces = append(in.Workspaces, workspace{dir, env.Name})
+			}
+		}
 	}
 	var out workAnswer
 	past, err := e.Store.RelatedDoneTasks(ctx, d.Task.ID, maxPastTasks)

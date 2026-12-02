@@ -71,6 +71,17 @@ func run(port, dbPath, triageAgent, workAgent string) error {
 			slog.Warn("default agent is not usable; choose another one in the settings", "agent", spec, "err", err)
 		}
 	}
+	// The first time, register this machine as the default place for coding steps, so there is always
+	// somewhere to route them until the user sets up more. Removing it later is respected.
+	envAgent := "codex"
+	if reg.Validate("claude") == nil {
+		envAgent = "claude:sonnet"
+	}
+	if created, err := st.EnsureDefaultEnvironment(context.Background(), "このPC（ローカル）", envAgent); err != nil {
+		return err
+	} else if created {
+		slog.Info("registered this machine as the default execution environment", "agent", envAgent)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

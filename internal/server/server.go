@@ -88,6 +88,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/merge", s.merge)
 	mux.HandleFunc("GET /api/search", s.search)
 	mux.HandleFunc("GET /api/graph", s.graph)
+	s.environmentRoutes(mux)
 	mux.HandleFunc("GET /api/agents", s.agents)
 	mux.HandleFunc("PUT /api/settings", s.saveSettings)
 	mux.HandleFunc("POST /api/notifications/test", s.testNotification)
@@ -365,7 +366,12 @@ func (s *Server) graph(w http.ResponseWriter, r *http.Request) {
 	if categories == nil {
 		categories = []Category{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks, "categories": categories})
+	envs, _, err := s.Store.Routing(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks, "categories": categories, "environments": envs})
 }
 
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) {

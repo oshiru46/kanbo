@@ -1,0 +1,398 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// Execution environments are the places where coding steps are meant to run, and routing rules decide which
+// environment a step goes to. Registering and routing is all there is so far: nothing is executed in them yet.
+
+// Environment kinds.
+const (
+	EnvLocal  = "local"  // this machine, the CLI started directly
+	EnvWSL    = "wsl"    // a WSL distribution on this machine
+	EnvRemote = "remote" // another host, over SSH
+)
+
+// CategoryCoding is the step category that execution environments are for.
+const CategoryCoding = "coding"
+
+type Environment struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+	// Target is the WSL distribution or the SSH host; unused for a local environment.
+	Target string `json:"target"`
+	// Agent is the agent that works there ("provider" or "provider:model").
+	Agent string `json:"agent"`
+	// Workdirs are the folders the agent may work in. A step whose repository lies outside them does not fit.
+	Workdirs    []string `json:"workdirs"`
+	MaxParallel int      `json:"max_parallel"`
+	Enabled     bool     `json:"enabled"`
+	// Default marks the environment used when no rule matches. At most one environment is the default.
+	Default bool `json:"default"`
+	// Auto marks an environment Kanbo registered by itself at startup.
+	Auto      bool  `json:"auto"`
+	CreatedAt int64 `json:"created_at"`
+}
+
+// Rule sends matching coding steps to an environment. Every condition that is set must hold; an empty
+// condition matches anything. Rules are tried in Position order and the first match wins.
+type Rule struct {
+	ID       string `json:"id"`
+	Position int    `json:"position"`
+	Name     string `json:"name"`
+	// PathPrefix matches the step's repository location, e.g. D:\workspace or /home/me/src.
+	PathPrefix string `json:"path_prefix"`
+	// Keywords are comma-separated; one of them appearing in the step's title or instructions is enough.
+	Keywords string `json:"keywords"`
+	EnvID    string `json:"environment_id"`
+	// Agent overrides the environment's agent for steps matched by this rule; empty = the environment's own.
+	Agent   string `json:"agent"`
+	Enabled bool   `json:"enabled"`
+}
+
+const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at`
+
+func scanEnv(row interface{ Scan(...any) error }) (Environment, error) {
+	var e Environment
+	var dirs string
+	err := row.Scan(&e.ID, &e.Name, &e.Kind, &e.Target, &e.Agent, &dirs, &e.MaxParallel, &e.Enabled, &e.Default, &e.Auto, &e.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return e, ErrNotFound
+	}
+	e.Workdirs = []string{}
+	if err == nil && dirs != "" {
+		json.Unmarshal([]byte(dirs), &e.Workdirs)
+	}
+	return e, err
+}
+
+func listEnvironments(ctx context.Context, q querier) ([]Environment, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+envCols+` FROM environments ORDER BY created_at, rowid`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Environment{}
+	for rows.Next() {
+		e, err := scanEnv(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func listRules(ctx context.Context, q querier) ([]Rule, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id,position,name,path_prefix,keywords,environment_id,agent,enabled FROM routing_rules ORDER BY position, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Rule{}
+	for rows.Next() {
+		var r Rule
+		if err := rows.Scan(&r.ID, &r.Position, &r.Name, &r.PathPrefix, &r.Keywords, &r.EnvID, &r.Agent, &r.Enabled); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// Routing returns everything needed to route a step: the environments and the rules in order.
+func (s *Store) Routing(ctx context.Context) (envs []Environment, rules []Rule, err error) {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		if envs, err = listEnvironments(ctx, tx); err != nil {
+			return err
+		}
+		rules, err = listRules(ctx, tx)
+		return err
+	})
+	return envs, rules, err
+}
+
+func validKind(kind string) bool { return kind == EnvLocal || kind == EnvWSL || kind == EnvRemote }
+
+func cleanList(items []string) []string {
+	out := []string{}
+	for _, it := range items {
+		if it = strings.TrimSpace(it); it != "" {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// SaveEnvironment creates the environment (empty ID) or updates it, and returns it as stored.
+// Making it the default takes the mark away from any other.
+func (s *Store) SaveEnvironment(ctx context.Context, e Environment) (Environment, error) {
+	e.Name, e.Target, e.Agent, e.Workdirs = strings.TrimSpace(e.Name), strings.TrimSpace(e.Target), strings.TrimSpace(e.Agent), cleanList(e.Workdirs)
+	switch {
+	case e.Name == "":
+		return e, fmt.Errorf("%w: name is required", ErrBadInput)
+	case !validKind(e.Kind):
+		return e, fmt.Errorf("%w: unknown kind %q", ErrBadInput, e.Kind)
+	case e.Kind != EnvLocal && e.Target == "":
+		return e, fmt.Errorf("%w: a WSL distribution or SSH host is required", ErrBadInput)
+	case e.MaxParallel < 1 || e.MaxParallel > 16:
+		return e, fmt.Errorf("%w: max_parallel must be between 1 and 16", ErrBadInput)
+	}
+	if e.Kind == EnvLocal {
+		e.Target = ""
+	}
+	dirs, _ := json.Marshal(e.Workdirs)
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		if e.ID == "" {
+			e.ID, e.CreatedAt = newID("env"), nowMS()
+			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+				e.ID, e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.Auto, e.CreatedAt); err != nil {
+				return err
+			}
+		} else {
+			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=? WHERE id=?`,
+				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.ID)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return ErrNotFound
+			}
+		}
+		if e.Default {
+			if _, err := tx.ExecContext(ctx, `UPDATE environments SET is_default=0 WHERE id<>?`, e.ID); err != nil {
+				return err
+			}
+		}
+		var err error
+		e, err = scanEnv(tx.QueryRowContext(ctx, `SELECT `+envCols+` FROM environments WHERE id=?`, e.ID))
+		return err
+	})
+	return e, err
+}
+
+// DeleteEnvironment removes an environment. One that rules still point to cannot be removed.
+func (s *Store) DeleteEnvironment(ctx context.Context, id string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM routing_rules WHERE environment_id=?`, id).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: %d routing rule(s) still use this environment", ErrBadState, n)
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM environments WHERE id=?`, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
+const settingEnvAuto = "environment_auto_registered"
+
+// EnsureDefaultEnvironment registers this machine as the default environment the first time Kanbo starts with
+// an agent CLI installed. It happens once: if the user removes it, it does not come back.
+func (s *Store) EnsureDefaultEnvironment(ctx context.Context, name, agent string) (created bool, err error) {
+	done, err := s.GetSetting(ctx, settingEnvAuto)
+	if err != nil || done != "" {
+		return false, err
+	}
+	if _, err := s.SaveEnvironment(ctx, Environment{Name: name, Kind: EnvLocal, Agent: agent, MaxParallel: 1, Enabled: true, Default: true, Auto: true}); err != nil {
+		return false, err
+	}
+	return true, s.SetSetting(ctx, settingEnvAuto, "1")
+}
+
+// SaveRule creates the rule (empty ID, added last) or updates it, and returns it as stored.
+func (s *Store) SaveRule(ctx context.Context, r Rule) (Rule, error) {
+	r.Name, r.PathPrefix, r.Keywords, r.Agent = strings.TrimSpace(r.Name), strings.TrimSpace(r.PathPrefix), strings.TrimSpace(r.Keywords), strings.TrimSpace(r.Agent)
+	if r.Name == "" {
+		return r, fmt.Errorf("%w: name is required", ErrBadInput)
+	}
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM environments WHERE id=?`, r.EnvID).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("%w: unknown environment", ErrBadInput)
+		}
+		if r.ID == "" {
+			r.ID = newID("rule")
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position),0)+1 FROM routing_rules`).Scan(&r.Position); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `INSERT INTO routing_rules(id,position,name,path_prefix,keywords,environment_id,agent,enabled) VALUES(?,?,?,?,?,?,?,?)`,
+				r.ID, r.Position, r.Name, r.PathPrefix, r.Keywords, r.EnvID, r.Agent, r.Enabled)
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE routing_rules SET name=?, path_prefix=?, keywords=?, environment_id=?, agent=?, enabled=? WHERE id=?`,
+			r.Name, r.PathPrefix, r.Keywords, r.EnvID, r.Agent, r.Enabled, r.ID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		return tx.QueryRowContext(ctx, `SELECT position FROM routing_rules WHERE id=?`, r.ID).Scan(&r.Position)
+	})
+	return r, err
+}
+
+func (s *Store) DeleteRule(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM routing_rules WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// MoveRule swaps the rule with its neighbour: up (earlier, tried first) or down.
+func (s *Store) MoveRule(ctx context.Context, id string, up bool) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		rules, err := listRules(ctx, tx)
+		if err != nil {
+			return err
+		}
+		at := -1
+		for i, r := range rules {
+			if r.ID == id {
+				at = i
+			}
+		}
+		if at < 0 {
+			return ErrNotFound
+		}
+		other := at + 1
+		if up {
+			other = at - 1
+		}
+		if other < 0 || other >= len(rules) {
+			return nil
+		}
+		for _, p := range [][2]any{{rules[other].Position, rules[at].ID}, {rules[at].Position, rules[other].ID}} {
+			if _, err := tx.ExecContext(ctx, `UPDATE routing_rules SET position=? WHERE id=?`, p[0], p[1]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Route is the outcome of routing one step.
+type Route struct {
+	EnvID string `json:"environment_id"`
+	// Agent is the agent that would work on the step there.
+	Agent string `json:"agent"`
+	// Note says how the environment was chosen, for the human and the decision trace.
+	Note string `json:"note"`
+}
+
+func normPath(p string) string {
+	return strings.TrimRight(strings.ToLower(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/")), "/")
+}
+
+// under reports whether path is dir or lies inside it.
+func under(path, dir string) bool {
+	path, dir = normPath(path), normPath(dir)
+	return dir != "" && (path == dir || strings.HasPrefix(path, dir+"/"))
+}
+
+// PickRoute decides where a coding step would run: the first enabled rule whose conditions all hold, else the
+// default environment, else nowhere. A disabled environment is never chosen. text is the step's title and
+// instructions; repo is its repository location and may be empty.
+func PickRoute(envs []Environment, rules []Rule, text, repo string) Route {
+	byID := map[string]Environment{}
+	for _, e := range envs {
+		byID[e.ID] = e
+	}
+	low := strings.ToLower(text)
+	for _, r := range rules {
+		env, ok := byID[r.EnvID]
+		if !r.Enabled || !ok || !env.Enabled {
+			continue
+		}
+		if r.PathPrefix != "" && !under(repo, r.PathPrefix) {
+			continue
+		}
+		if r.Keywords != "" {
+			hit := false
+			for _, k := range strings.Split(r.Keywords, ",") {
+				if k = strings.ToLower(strings.TrimSpace(k)); k != "" && strings.Contains(low, k) {
+					hit = true
+				}
+			}
+			if !hit {
+				continue
+			}
+		}
+		agent := r.Agent
+		if agent == "" {
+			agent = env.Agent
+		}
+		return Route{EnvID: env.ID, Agent: agent, Note: "ルール「" + r.Name + "」に一致"}
+	}
+	for _, e := range envs {
+		if e.Default && e.Enabled {
+			return Route{EnvID: e.ID, Agent: e.Agent, Note: "一致するルールがないため既定の環境"}
+		}
+	}
+	return Route{Note: "一致するルールも既定の環境もありません"}
+}
+
+// SetStepEnvironment is the human choosing where a step runs, overriding the rules. Empty envID clears it.
+func (s *Store) SetStepEnvironment(ctx context.Context, stepID, envID string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		st, err := getStep(ctx, tx, stepID)
+		if err != nil {
+			return err
+		}
+		note := "人間が指定"
+		if envID == "" {
+			note = "人間が実行先を外しました"
+		} else {
+			var n int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM environments WHERE id=?`, envID).Scan(&n); err != nil {
+				return err
+			}
+			if n == 0 {
+				return fmt.Errorf("%w: unknown environment", ErrBadInput)
+			}
+		}
+		now := nowMS()
+		if _, err := tx.ExecContext(ctx, `UPDATE steps SET env_id=?, env_note=? WHERE id=?`, envID, note, stepID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET updated_at=? WHERE id=?`, now, st.TaskID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO traces(kind,task_id,output,at) VALUES('human_override',?,?,?)`,
+			st.TaskID, "ステップ「"+st.Title+"」の実行環境を人間が変更した（変更前の決め方："+st.EnvNote+"）。", now)
+		return err
+	})
+}
+
+// RouteStep records the repository a step works in and where the rules send it. It is how the secretary's
+// routing is stored: a proposal the human can override with SetStepEnvironment.
+func (s *Store) RouteStep(ctx context.Context, stepID, repo string, r Route) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE steps SET repo=?, env_id=?, env_note=? WHERE id=?`, repo, r.EnvID, r.Note, stepID)
+	return err
+}
+
+// RepoResource is the exclusive resource that stands for a repository: steps working in the same repository
+// must not run at the same time.
+func RepoResource(repo string) string { return "repo:" + normPath(repo) }

@@ -48,6 +48,12 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 ui-monospace,monos
 a{color:var(--accent);overflow-wrap:anywhere}
 [hidden]{display:none !important}
 #graph{flex:1;min-height:0;display:flex;flex-direction:column}
+#envs{flex:1;min-height:0;overflow:auto}
+.envbody{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px;padding:16px 18px;max-width:1300px}
+.envcard{display:grid;gap:6px}.envcard .field{margin:0}.envcard label{color:var(--muted)}
+input[type=number]{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px}
+p.muted{margin:0 0 10px}
+@media(max-width:980px){.envbody{grid-template-columns:1fr}}
 .graphbar{padding:10px 18px;border-bottom:1px solid var(--line)}
 .graphbody{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 340px}
 #lanes{overflow:auto;padding:14px 18px}
@@ -79,6 +85,7 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
   <div class="brand"><span>✳</span> Kanbo</div>
   <button id="viewTasks" class="primary">タスク</button>
   <button id="viewGraph">AIの処理</button>
+  <button id="viewEnvs">実行環境</button>
   <div class="spacer"></div>
   <span id="err"></span>
   <button id="settingsBtn" aria-expanded="false" aria-controls="settings">エージェント設定</button>
@@ -134,6 +141,26 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
     <aside id="stepDetail"></aside>
   </div>
 </section>
+<section id="envs" hidden>
+  <div class="envbody">
+    <div>
+      <h2>コーディングの実行環境</h2>
+      <p class="muted">コーディングのステップを動かす場所です。いまは登録と振り分けまでで、ここで実際にコードが実行されることはまだありません。</p>
+      <div id="envList"></div>
+      <button id="envAdd">環境を追加</button>
+    </div>
+    <div>
+      <h2>振り分けルール</h2>
+      <p class="muted">上から順に調べ、条件がすべて当てはまった最初のルールの環境に振り分けます。どれにも当てはまらなければ既定の環境です。</p>
+      <div id="ruleList"></div>
+      <button id="ruleAdd">ルールを追加</button>
+      <h2 style="margin-top:22px">ルールを試す</h2>
+      <div class="field"><input type="text" id="tryRepo" placeholder="リポジトリの場所（例：D:\workspace\kanbo）" style="flex:1;width:auto" aria-label="リポジトリの場所"></div>
+      <div class="field"><input type="text" id="tryText" placeholder="ステップの内容（例：Dockerfile を直す）" style="flex:1;width:auto" aria-label="ステップの内容"><button id="tryRoute">試す</button></div>
+      <div id="tryResult" class="muted"></div>
+    </div>
+  </div>
+</section>
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -181,7 +208,7 @@ function renderMeta() {
   $('#agent').value = keep;
 }
 async function loadMeta() { meta = await api('GET', '/api/agents'); renderMeta(); renderedKey = ''; }
-let selected = location.hash === '#graph' ? null : decodeURIComponent(location.hash.slice(1)) || null;   // selected task id, kept in the URL
+let selected = location.hash === '#graph' || location.hash === '#envs' ? null : decodeURIComponent(location.hash.slice(1)) || null;   // selected task id, kept in the URL
 let renderedKey = '';     // what the detail pane currently shows; avoids clobbering text being typed
 
 async function api(method, url, body) {
@@ -352,7 +379,8 @@ const STEP_STATE = {
   failed: ['失敗', 'bad'], skipped: ['未実行', ''], cancelled: ['中止', ''],
 };
 const NODE_W = 210, NODE_H = 64, GAP_X = 56, GAP_Y = 14;
-let graph = { tasks: [], categories: [] };
+let graph = { tasks: [], categories: [], environments: [] };
+const graphEnvName = id => (graph.environments.find(e => e.id === id) || {}).name || '';
 let graphFilter = { category: '', all: false };
 let pickedStep = null;
 
@@ -403,7 +431,7 @@ function renderGraph() {
     const boxes = nodes.map(({ step: s, x, y }) => `
       <div class="node ${esc(s.state)} ${match(s) ? '' : 'off'} ${s.id === pickedStep ? 'picked' : ''}" data-step="${esc(s.id)}" style="left:${x}px;top:${y}px;${s.resource ? `border-left:5px solid ${resourceColor(s.resource)}` : ''}">
         <div class="nodetitle" title="${esc(s.title)}">${esc(s.title)}</div>
-        <div class="row" style="gap:5px;flex-wrap:nowrap">${pill(STEP_STATE[s.state] || [s.state, ''])}<small class="nodemeta" title="${s.resource ? '同じ排他資源を持つステップは同時に動きません' : ''}">${esc(categoryLabel(s.category))}${seconds(s) ? ' · ' + seconds(s) : ''}${s.resource ? ' · 排他：' + esc(s.resource) : ''}</small></div>
+        <div class="row" style="gap:5px;flex-wrap:nowrap">${pill(STEP_STATE[s.state] || [s.state, ''])}<small class="nodemeta" title="${s.resource ? '同じ排他資源を持つステップは同時に動きません' : ''}">${esc(categoryLabel(s.category))}${seconds(s) ? ' · ' + seconds(s) : ''}${s.environment_id ? ' · ' + esc(graphEnvName(s.environment_id)) : ''}${s.resource ? ' · 排他：' + esc(s.resource) : ''}</small></div>
       </div>`).join('');
     return `<div class="lane">
       <div class="row"><b class="lanetitle" data-open-task="${esc(t.id)}">${esc(t.title)}</b>${pill(TASK_STATE[t.state] || [t.state, ''])}
@@ -417,6 +445,9 @@ function renderGraph() {
   const s = graph.tasks.flatMap(t => t.steps).find(s => s.id === pickedStep);
   $('#stepDetail').innerHTML = !s ? '<small>ステップを選ぶと、指示と結果がここに表示されます。</small>' : `
     <div class="row"><b>${esc(s.title)}</b>${pill(STEP_STATE[s.state] || [s.state, ''])}<small>${esc(categoryLabel(s.category))}${seconds(s) ? ' · ' + seconds(s) : ''}${s.resource ? ' · 排他：' + esc(s.resource) : ''}</small></div>
+    ${s.category === 'coding' ? `<h3>実行先</h3>
+      <div class="row"><select id="stepEnv" aria-label="実行環境" style="flex:1;min-width:0"><option value="">未定</option>${graph.environments.map(e => `<option value="${esc(e.id)}" ${e.id === s.environment_id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select><button data-step-env>変更</button></div>
+      <small>${esc(s.environment_note)}${s.repo ? ' · 場所：' + esc(s.repo) : ''}<br>実行はまだ行われません。振り分けの結果だけを記録しています。</small>` : ''}
     ${s.instructions ? `<h3>指示</h3><div class="text">${esc(s.instructions)}</div>` : ''}
     ${s.error ? `<div class="notice bad">${esc(s.error)}</div>` : ''}
     ${s.result ? `<h3>結果</h3><div class="text">${linkify(s.result)}</div>` : ''}`;
@@ -428,18 +459,107 @@ async function loadGraph() {
 }
 
 // The two views share the page: the task panes, or the step graph.
-let view = location.hash === '#graph' ? 'graph' : 'tasks';
+let view = location.hash === '#graph' ? 'graph' : location.hash === '#envs' ? 'envs' : 'tasks';
 function showView(next) {
   view = next;
   $('#shell').hidden = view !== 'tasks';
   $('#graph').hidden = view !== 'graph';
+  $('#envs').hidden = view !== 'envs';
   $('#viewTasks').classList.toggle('primary', view === 'tasks');
   $('#viewGraph').classList.toggle('primary', view === 'graph');
-  history.replaceState(null, '', view === 'graph' ? '#graph' : '#' + encodeURIComponent(selected || ''));
-  refresh().catch(showError);
+  $('#viewEnvs').classList.toggle('primary', view === 'envs');
+  history.replaceState(null, '', view === 'tasks' ? '#' + encodeURIComponent(selected || '') : '#' + view);
+  (view === 'envs' ? loadEnvs() : refresh()).catch(showError);
 }
 
+// ---- execution environments and routing rules ----
+// This view is a set of small forms. It is loaded when opened and after each of its own actions, and not on
+// every change elsewhere, so that text being typed is not replaced under the user's hands.
+const ENV_KIND = { local: 'このPCで直接', wsl: 'WSL', remote: 'リモート（SSH）' };
+let envData = { environments: [], rules: [] };
+const envName = id => (envData.environments.find(e => e.id === id) || {}).name || '';
+
+async function loadEnvs() {
+  envData = await api('GET', '/api/environments');
+  renderEnvs();
+}
+
+function renderEnvs() {
+  const envs = envData.environments, rules = envData.rules;
+  $('#envList').innerHTML = envs.map(e => `
+    <div class="item envcard" data-env="${esc(e.id)}">
+      <div class="row"><input type="text" data-f="name" value="${esc(e.name)}" aria-label="名前" style="flex:1;width:auto">
+        ${e.default ? '<span class="pill go">既定</span>' : ''}${e.enabled ? '' : '<span class="pill">無効</span>'}${e.auto ? '<span class="pill">自動登録</span>' : ''}</div>
+      <label class="field">種類 <select data-f="kind">${Object.entries(ENV_KIND).map(([k, label]) => `<option value="${k}" ${k === e.kind ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+      <label class="field" ${e.kind === 'local' ? 'hidden' : ''}>${e.kind === 'remote' ? 'SSHの接続先' : 'ディストリビューション'} <input type="text" data-f="target" value="${esc(e.target)}" style="flex:1;width:auto"></label>
+      <label class="field">エージェント <select data-f="agent">${agentOptions([['', '指定なし']], e.agent)}</select></label>
+      <label>作業してよいフォルダ（1行に1つ）<textarea data-f="workdirs" style="min-height:56px" placeholder="例：D:\\workspace">${esc(e.workdirs.join('\n'))}</textarea></label>
+      <div class="row" style="margin-top:6px">
+        <label class="row" style="gap:5px">同時実行 <input type="number" data-f="max_parallel" min="1" max="16" value="${e.max_parallel}" style="width:64px"></label>
+        <label class="row" style="gap:5px"><input type="checkbox" data-f="enabled" ${e.enabled ? 'checked' : ''}> 有効</label>
+        <label class="row" style="gap:5px"><input type="checkbox" data-f="default" ${e.default ? 'checked' : ''}> 既定にする</label>
+        <div class="spacer"></div><button data-env-save>保存</button><button data-env-delete>削除</button>
+      </div>
+    </div>`).join('') || '<div class="empty">実行環境がありません。コーディングのステップは実行先が決まりません。</div>';
+
+  const envOptions = id => envs.map(e => `<option value="${esc(e.id)}" ${e.id === id ? 'selected' : ''}>${esc(e.name)}</option>`).join('');
+  $('#ruleList').innerHTML = rules.map((r, i) => `
+    <div class="item envcard" data-rule="${esc(r.id)}">
+      <div class="row"><small>${i + 1}</small><input type="text" data-f="name" value="${esc(r.name)}" aria-label="ルール名" style="flex:1;width:auto">${r.enabled ? '' : '<span class="pill">無効</span>'}
+        <button data-rule-move="up" ${i === 0 ? 'disabled' : ''} aria-label="上へ">↑</button><button data-rule-move="down" ${i === rules.length - 1 ? 'disabled' : ''} aria-label="下へ">↓</button></div>
+      <label class="field">リポジトリの場所が <input type="text" data-f="path_prefix" value="${esc(r.path_prefix)}" placeholder="指定なし（例：D:\\workspace）" style="flex:1;width:auto"> の下</label>
+      <label class="field">次の語を含む <input type="text" data-f="keywords" value="${esc(r.keywords)}" placeholder="指定なし（カンマ区切り。例：docker, systemd）" style="flex:1;width:auto"></label>
+      <label class="field">→ 実行環境 <select data-f="environment_id">${envOptions(r.environment_id)}</select></label>
+      <label class="field">エージェント <select data-f="agent">${agentOptions([['', '環境のエージェントを使う']], r.agent)}</select></label>
+      <div class="row"><label class="row" style="gap:5px"><input type="checkbox" data-f="enabled" ${r.enabled ? 'checked' : ''}> 有効</label>
+        <div class="spacer"></div><button data-rule-save>保存</button><button data-rule-delete>削除</button></div>
+    </div>`).join('') || '<div class="empty">ルールがありません。コーディングのステップはすべて既定の環境に振り分けられます。</div>';
+  $('#ruleAdd').disabled = !envs.length;
+}
+
+// Reads the form fields of one card back into an object.
+function cardValues(card) {
+  const v = {};
+  for (const el of card.querySelectorAll('[data-f]')) {
+    const f = el.dataset.f;
+    v[f] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : f === 'workdirs' ? el.value.split('\n') : el.value;
+  }
+  return v;
+}
+
+document.addEventListener('click', e => {
+  const env = e.target.closest('[data-env]'), rule = e.target.closest('[data-rule]');
+  const run = fn => { showError(null); fn().then(loadEnvs).catch(showError); };
+  if (env && e.target.closest('[data-env-save]')) return run(() => api('PUT', '/api/environments/' + encodeURIComponent(env.dataset.env), cardValues(env)));
+  if (env && e.target.closest('[data-env-delete]')) return run(() => api('DELETE', '/api/environments/' + encodeURIComponent(env.dataset.env), {}));
+  if (rule && e.target.closest('[data-rule-save]')) return run(() => api('PUT', '/api/rules/' + encodeURIComponent(rule.dataset.rule), cardValues(rule)));
+  if (rule && e.target.closest('[data-rule-delete]')) return run(() => api('DELETE', '/api/rules/' + encodeURIComponent(rule.dataset.rule), {}));
+  const move = e.target.closest('[data-rule-move]');
+  if (rule && move) return run(() => api('POST', `/api/rules/${encodeURIComponent(rule.dataset.rule)}/move`, { up: move.dataset.ruleMove === 'up' }));
+  if (e.target.closest('#envAdd')) return run(() => api('POST', '/api/environments', { name: '新しい環境', kind: 'local', max_parallel: 1, enabled: true, workdirs: [] }));
+  if (e.target.closest('#ruleAdd')) return run(() => api('POST', '/api/rules', { name: '新しいルール', environment_id: envData.environments[0].id, enabled: false }));
+  if (e.target.closest('#tryRoute')) return run(async () => {
+    const r = await api('GET', `/api/route?repo=${encodeURIComponent($('#tryRepo').value)}&text=${encodeURIComponent($('#tryText').value)}`);
+    $('#tryResult').textContent = (r.environment_id ? `→ ${envName(r.environment_id)}${r.agent ? '（' + specLabel(r.agent) + '）' : ''}：` : '→ 実行先なし：') + r.note;
+  });
+  // In the step graph: the human overrides where a coding step runs.
+  if (e.target.closest('[data-step-env]')) {
+    showError(null);
+    return api('PUT', `/api/steps/${encodeURIComponent(pickedStep)}/environment`, { environment_id: $('#stepEnv').value }).then(loadGraph).catch(showError);
+  }
+});
+// Changing the kind shows or hides the target field: re-render that card from its current values.
+document.addEventListener('change', e => {
+  const env = e.target.closest('[data-env]');
+  if (!env || e.target.dataset.f !== 'kind') return;
+  const i = envData.environments.findIndex(x => x.id === env.dataset.env);
+  envData.environments[i] = { ...envData.environments[i], ...cardValues(env), workdirs: cardValues(env).workdirs };
+  renderEnvs();
+});
+
+
 async function refresh() {
+  if (view === 'envs') return;   // loaded on demand: see loadEnvs
   if (view === 'graph') return loadGraph();
   const q = query;
   const [st, found] = await Promise.all([api('GET', '/api/state'), q ? api('GET', '/api/search?q=' + encodeURIComponent(q)) : { hits: [] }]);
@@ -488,6 +608,7 @@ document.addEventListener('click', e => {
 
 $('#viewTasks').addEventListener('click', () => showView('tasks'));
 $('#viewGraph').addEventListener('click', () => showView('graph'));
+$('#viewEnvs').addEventListener('click', () => showView('envs'));
 $('#graphCategory').addEventListener('change', e => { graphFilter.category = e.target.value; renderGraph(); });
 $('#graphAll').addEventListener('change', e => { graphFilter.all = e.target.checked; refresh().catch(showError); });
 
