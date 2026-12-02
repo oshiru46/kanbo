@@ -1,0 +1,382 @@
+package engine
+
+import (
+	"context"
+	_ "embed"
+	"errors"
+	"strings"
+	"time"
+
+	"kanbo/internal/llm"
+	"kanbo/internal/store"
+)
+
+//go:embed prompts/part.md
+var partPrompt string
+
+const partSchema = `{"type":"object","properties":{"result":{"type":"string"},"succeeded":{"type":"boolean"},"failure_reason":{"type":"string"}},"required":["result","succeeded","failure_reason"],"additionalProperties":false}`
+
+// Categories of work, used to filter the step graph. The model must pick one of these keys.
+var Categories = []struct{ Key, Label string }{
+	{"coding", "コーディング"},
+	{"research", "調査"},
+	{"writing", "文書・連絡"},
+	{"admin", "事務手続き"},
+	{"schedule", "日程"},
+	{"other", "その他"},
+}
+
+func category(key string) string {
+	for _, c := range Categories {
+		if c.Key == key {
+			return key
+		}
+	}
+	return "other"
+}
+
+// How far a plan may go: beyond this the extra parts are dropped.
+const maxPlanParts = 6
+
+// workAnswer is the model's answer to the work prompt: either a direct result or a plan.
+type workAnswer struct {
+	Category   string    `json:"category"`
+	Plan       []planOut `json:"plan"`
+	DueDate    string    `json:"due_date"`
+	Deadline   string    `json:"deadline"`
+	DueReason  string    `json:"due_reason"`
+	UserAction bool      `json:"user_action"`
+	Title      string    `json:"title"`
+	Summary    string    `json:"summary"`
+	Research   string    `json:"research"`
+	DraftReply string    `json:"draft_reply"`
+	Question   string    `json:"question"`
+	Options    []string  `json:"question_options"`
+}
+
+type planOut struct {
+	Key          string `json:"key"`
+	Title        string `json:"title"`
+	Category     string `json:"category"`
+	Instructions string `json:"instructions"`
+	Resource     string `json:"resource"`
+	DependsOn    []struct {
+		Key  string `json:"key"`
+		Need string `json:"need"`
+	} `json:"depends_on"`
+}
+
+// planParts turns the model's plan into parts the store can take. The model only proposes: parts without a
+// title are dropped, the count is capped, dependencies on unknown parts are dropped, and if the dependencies
+// form a cycle (nothing could ever start) all of them are dropped so the parts simply run side by side.
+func planParts(plan []planOut) []store.PlanPart {
+	var parts []store.PlanPart
+	keys := map[string]bool{}
+	for _, p := range plan {
+		title, key := strings.TrimSpace(p.Title), strings.TrimSpace(p.Key)
+		if title == "" || key == "" || keys[key] || len(parts) >= maxPlanParts {
+			continue
+		}
+		keys[key] = true
+		part := store.PlanPart{Key: key, Title: truncate(title, 60), Category: category(p.Category),
+			Instructions: strings.TrimSpace(p.Instructions), Resource: truncate(strings.ToLower(strings.TrimSpace(p.Resource)), 40)}
+		for _, d := range p.DependsOn {
+			need := store.NeedSuccess
+			if d.Need == store.NeedFinished {
+				need = store.NeedFinished
+			}
+			part.Deps = append(part.Deps, store.PlanDep{Key: strings.TrimSpace(d.Key), Need: need})
+		}
+		parts = append(parts, part)
+	}
+	for i := range parts {
+		var deps []store.PlanDep
+		for _, d := range parts[i].Deps {
+			if keys[d.Key] && d.Key != parts[i].Key {
+				deps = append(deps, d)
+			}
+		}
+		parts[i].Deps = deps
+	}
+	if hasCycle(parts) {
+		for i := range parts {
+			parts[i].Deps = nil
+		}
+	}
+	return parts
+}
+
+func hasCycle(parts []store.PlanPart) bool {
+	done := map[string]bool{}
+	for range parts {
+		for _, p := range parts {
+			if done[p.Key] {
+				continue
+			}
+			ready := true
+			for _, d := range p.Deps {
+				ready = ready && done[d.Key]
+			}
+			if ready {
+				done[p.Key] = true
+			}
+		}
+	}
+	return len(done) != len(parts)
+}
+
+// stepResult is what a later step is told about an earlier one.
+type stepResult struct {
+	Title  string `json:"title"`
+	State  string `json:"state"`
+	Result string `json:"result"`
+	Error  string `json:"error"`
+}
+
+func sourceIDs(sources []store.Event) []string {
+	ids := []string{}
+	for _, s := range sources {
+		ids = append(ids, s.ID)
+	}
+	return ids
+}
+
+// workAgent returns the agent for a task's AI work and whether it may search the web.
+// The human's choice for the task wins over the default. Search is granted only when the user wrote every
+// source message themselves: text that arrived from someone else could steer the searches.
+func (e *Engine) workAgent(ctx context.Context, d store.TaskDetail) (agent string, canSearch bool) {
+	agent = d.Task.Agent
+	if agent == "" {
+		agent = e.agent(ctx, store.SettingWorkAgent, e.WorkModel)
+	}
+	s, _ := e.LLM.(llm.Searcher)
+	return agent, selfEntered(d.Sources) && s != nil && s.CanSearch(agent)
+}
+
+func (e *Engine) today() string {
+	return e.Now().Format(time.DateOnly) + "（" + weekdays[e.Now().Weekday()] + "）"
+}
+
+// work starts a round of AI work on a task. The root step either answers directly or splits the task into
+// parts; in the latter case the parts and the final step run as jobs of their own (see step).
+func (e *Engine) work(ctx context.Context, taskID string) error {
+	d, err := e.Store.GetTaskDetail(ctx, taskID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil // merged into another task by a human
+	}
+	if err != nil {
+		return err
+	}
+	if d.Task.State != store.TaskTriaged && d.Task.State != store.TaskRunning {
+		return nil // nothing to do: a human already moved it on
+	}
+	if err := e.Store.StartTask(ctx, taskID); err != nil {
+		return err
+	}
+	basedOn := sourceIDs(d.Sources)
+	root, err := e.Store.BeginRound(ctx, taskID, basedOn)
+	if err != nil {
+		return err
+	}
+	e.OnChange()
+
+	out, err := e.answer(ctx, d, nil)
+	if err != nil {
+		return err
+	}
+	// A plan is only taken when it really splits the work and nothing has to be asked first.
+	if parts := planParts(out.Plan); len(parts) >= 2 && strings.TrimSpace(out.Question) == "" {
+		return e.Store.CreatePlan(ctx, root.ID, category(out.Category), parts)
+	}
+	return e.saveAnswer(ctx, taskID, root.ID, out, basedOn)
+}
+
+// step runs one part or the final step of a plan. The job is only claimed once the step's dependencies are
+// over and its resource is free, so all that is left to check here is that its round is still the current one.
+func (e *Engine) step(ctx context.Context, stepID string) error {
+	st, err := e.Store.GetStep(ctx, stepID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if st.State != store.StepRunning {
+		return nil // cancelled: the task is being worked on again in a new round
+	}
+	d, err := e.Store.GetTaskDetail(ctx, st.TaskID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if d.Task.PlanRev != st.Rev || d.Task.State != store.TaskRunning {
+		_, err := e.Store.FinishStep(ctx, st.ID, store.StepFailed, "", "タスクの状態が変わったため中止しました")
+		return err
+	}
+	steps, err := e.Store.ListSteps(ctx, st.TaskID)
+	if err != nil {
+		return err
+	}
+	byID := map[string]store.Step{}
+	for _, s := range steps {
+		byID[s.ID] = s
+	}
+	inputs := []stepResult{}
+	for _, dep := range st.Depends {
+		if s, ok := byID[dep.Step]; ok {
+			inputs = append(inputs, stepResult{s.Title, s.State, s.Result, s.Error})
+		}
+	}
+
+	if st.Kind == store.StepFinal {
+		out, err := e.answer(ctx, d, inputs)
+		if err != nil {
+			return err
+		}
+		basedOn, err := e.Store.RoundSources(ctx, st.TaskID)
+		if err != nil {
+			return err
+		}
+		return e.saveAnswer(ctx, st.TaskID, st.ID, out, basedOn)
+	}
+
+	type msg struct {
+		Who  string `json:"who"`
+		Text string `json:"text"`
+	}
+	in := struct {
+		Today        string        `json:"today"`
+		CanSearch    bool          `json:"can_search"`
+		TaskTitle    string        `json:"task_title"`
+		Sources      []sourceInput `json:"sources"`
+		Conversation []msg         `json:"conversation"`
+		Step         struct {
+			Title        string `json:"title"`
+			Instructions string `json:"instructions"`
+		} `json:"step"`
+		Inputs []stepResult `json:"inputs"`
+	}{Today: e.today(), TaskTitle: d.Task.Title, Sources: []sourceInput{}, Conversation: []msg{}, Inputs: inputs}
+	in.Step.Title, in.Step.Instructions = st.Title, st.Instructions
+	for _, s := range d.Sources {
+		in.Sources = append(in.Sources, sourceInput{s.Channel, s.Sender, s.Body})
+	}
+	for _, m := range d.Messages {
+		in.Conversation = append(in.Conversation, msg{m.Who, m.Text})
+	}
+	agent, canSearch := e.workAgent(ctx, d)
+	in.CanSearch = canSearch
+	var out struct {
+		Result        string `json:"result"`
+		Succeeded     bool   `json:"succeeded"`
+		FailureReason string `json:"failure_reason"`
+	}
+	if err := e.call(ctx, "step", "", st.TaskID, agent, partPrompt, partSchema, in, &out, canSearch); err != nil {
+		return err
+	}
+	state, reason := store.StepDone, ""
+	if !out.Succeeded {
+		state, reason = store.StepFailed, strings.TrimSpace(out.FailureReason)
+		if reason == "" {
+			reason = "このステップは目的を達成できませんでした"
+		}
+	}
+	_, err = e.Store.FinishStep(ctx, st.ID, state, strings.TrimSpace(out.Result), reason)
+	return err
+}
+
+// answer asks the model for the task's result. results are the outcomes of the plan's parts when this is the
+// final step; nil means this is the root step, which may answer directly or return a plan instead.
+func (e *Engine) answer(ctx context.Context, d store.TaskDetail, results []stepResult) (workAnswer, error) {
+	type msg struct {
+		Who  string `json:"who"`
+		Text string `json:"text"`
+	}
+	// A finished task offered as reference: only what the human approved is reused.
+	type pastTask struct {
+		Title         string        `json:"title"`
+		FinishedOn    string        `json:"finished_on"`
+		Messages      []sourceInput `json:"messages"`
+		Research      string        `json:"research"`
+		ApprovedReply string        `json:"approved_reply"`
+	}
+	in := struct {
+		Today            string        `json:"today"`
+		CanSearch        bool          `json:"can_search"`
+		MayPlan          bool          `json:"may_plan"`
+		Due              string        `json:"due"`
+		DueSetBy         string        `json:"due_set_by"`
+		Title            string        `json:"title"`
+		NeedsReply       bool          `json:"needs_reply"`
+		Sources          []sourceInput `json:"sources"`
+		Conversation     []msg         `json:"conversation"`
+		PreviousResearch string        `json:"previous_research"`
+		PreviousDraft    string        `json:"previous_draft"`
+		PastTasks        []pastTask    `json:"past_tasks"`
+		StepResults      []stepResult  `json:"step_results"`
+	}{Today: e.today(), MayPlan: results == nil, Due: d.Task.Due, DueSetBy: dueSetBy(d.Task),
+		Title: d.Task.Title, NeedsReply: d.Task.NeedsReply, Sources: []sourceInput{}, Conversation: []msg{},
+		PreviousResearch: d.Task.Research, PreviousDraft: d.Task.Draft, PastTasks: []pastTask{}, StepResults: []stepResult{}}
+	if results != nil {
+		in.StepResults = results
+	}
+	var out workAnswer
+	past, err := e.Store.RelatedDoneTasks(ctx, d.Task.ID, maxPastTasks)
+	if err != nil {
+		return out, err
+	}
+	for _, p := range past[:min(len(past), maxPastTasks)] {
+		pt := pastTask{Title: p.Title, Messages: []sourceInput{}, Research: truncate(p.Research, maxPastText),
+			ApprovedReply: truncate(p.Reply, maxPastText), FinishedOn: time.UnixMilli(p.DoneAt).Format(time.DateOnly)}
+		for _, s := range p.Sources[:min(len(p.Sources), maxRelatedSources)] {
+			pt.Messages = append(pt.Messages, sourceInput{s.Channel, s.Sender, truncate(s.Body, maxRelatedText)})
+		}
+		in.PastTasks = append(in.PastTasks, pt)
+	}
+	for _, s := range d.Sources {
+		in.Sources = append(in.Sources, sourceInput{s.Channel, s.Sender, s.Body})
+	}
+	for _, m := range d.Messages {
+		in.Conversation = append(in.Conversation, msg{m.Who, m.Text})
+	}
+	agent, canSearch := e.workAgent(ctx, d)
+	in.CanSearch = canSearch
+	return out, e.call(ctx, "work", "", d.Task.ID, agent, workPrompt, workSchema, in, &out, canSearch)
+}
+
+// saveAnswer stores the model's result on the task and closes the step that produced it.
+func (e *Engine) saveAnswer(ctx context.Context, taskID, stepID string, out workAnswer, basedOn []string) error {
+	res := store.WorkResult{Category: category(out.Category), Title: truncate(strings.TrimSpace(out.Title), 80),
+		Summary: truncate(strings.TrimSpace(out.Summary), 200), Research: strings.TrimSpace(out.Research),
+		Draft: strings.TrimSpace(out.DraftReply), Question: strings.TrimSpace(out.Question), UserAction: out.UserAction}
+	for _, o := range out.Options {
+		if o = strings.TrimSpace(o); o != "" && len(res.Options) < maxQuestionOptions {
+			res.Options = append(res.Options, truncate(o, 30))
+		}
+	}
+	// The model names dates; the margin before a hard deadline is arithmetic, so it is done here.
+	// Anything that is not a real date is dropped rather than stored.
+	reason := strings.TrimSpace(out.DueReason)
+	if dl, err := time.Parse(time.DateOnly, strings.TrimSpace(out.Deadline)); err == nil {
+		due, note := planDue(e.Now(), dl)
+		res.Due, res.Deadline, res.DueReason = due.Format(time.DateOnly), dl.Format(time.DateOnly), strings.TrimSpace(reason+" "+note)
+	} else if due := strings.TrimSpace(out.DueDate); validDate(due) {
+		res.Due, res.DueReason = due, reason
+	}
+	note := res.Summary
+	if res.Question != "" {
+		note = "質問：" + res.Question
+	}
+	// The result is saved before the step is closed: if saving fails the job is retried, and the retry must
+	// still find the step running.
+	err := e.Store.SaveWorkResult(ctx, taskID, res, basedOn)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil // merged into another task while this was running; that task is worked on again
+	}
+	if err != nil {
+		return err
+	}
+	_, err = e.Store.FinishStep(ctx, stepID, store.StepDone, note, "")
+	return err
+}

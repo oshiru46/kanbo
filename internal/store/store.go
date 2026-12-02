@@ -136,6 +136,26 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS steps (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  rev INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT '',
+  instructions TEXT NOT NULL DEFAULT '',
+  depends TEXT NOT NULL DEFAULT '[]',
+  resource TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,
+  result TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  started_at INTEGER NOT NULL DEFAULT 0,
+  finished_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS steps_task ON steps(task_id, rev);
+CREATE INDEX IF NOT EXISTS steps_resource ON steps(resource, state);
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(kind UNINDEXED, ref UNINDEXED, text);
 `
 
@@ -150,6 +170,9 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"tasks", "user_action", "INTEGER NOT NULL DEFAULT 0"},
 	{"tasks", "question_options", "TEXT NOT NULL DEFAULT ''"},
 	{"tasks", "summary", "TEXT NOT NULL DEFAULT ''"},
+	{"tasks", "plan_rev", "INTEGER NOT NULL DEFAULT 0"},
+	{"tasks", "category", "TEXT NOT NULL DEFAULT ''"},
+	{"tasks", "round_sources", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func migrate(db *sql.DB) error {
@@ -212,6 +235,9 @@ type Task struct {
 	DueTentative bool   `json:"due_tentative"`
 	DueReason    string `json:"due_reason"`
 	Deadline     string `json:"deadline"`
+	// Category is the kind of work (see the engine's category list); PlanRev counts the rounds of AI work so far.
+	Category string `json:"category"`
+	PlanRev  int    `json:"plan_rev"`
 	// UserAction: the secretary judged that something is left for the human to do after confirming the result.
 	UserAction bool  `json:"user_action"`
 	CreatedAt  int64 `json:"created_at"`
@@ -490,13 +516,13 @@ func listEvents(ctx context.Context, q querier, limit int) ([]Event, error) {
 
 // ---- tasks ----
 
-const taskCols = `id,title,state,needs_reply,research,draft,question,last_error,created_at,updated_at,agent,due,due_tentative,due_reason,deadline,user_action,question_options,summary`
+const taskCols = `id,title,state,needs_reply,research,draft,question,last_error,created_at,updated_at,agent,due,due_tentative,due_reason,deadline,user_action,question_options,summary,category,plan_rev`
 
 func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
 	var options string
 	err := row.Scan(&t.ID, &t.Title, &t.State, &t.NeedsReply, &t.Research, &t.Draft, &t.Question, &t.LastError, &t.CreatedAt, &t.UpdatedAt, &t.Agent,
-		&t.Due, &t.DueTentative, &t.DueReason, &t.Deadline, &t.UserAction, &options, &t.Summary)
+		&t.Due, &t.DueTentative, &t.DueReason, &t.Deadline, &t.UserAction, &options, &t.Summary, &t.Category, &t.PlanRev)
 	t.QuestionOptions = []string{}
 	if options != "" {
 		json.Unmarshal([]byte(options), &t.QuestionOptions)
@@ -546,6 +572,7 @@ func (s *Store) StartTask(ctx context.Context, id string) error {
 
 // WorkResult is what the secretary produced for a task.
 type WorkResult struct {
+	Category string
 	Title    string
 	Summary  string
 	Research string
@@ -575,6 +602,15 @@ func (s *Store) SaveWorkResult(ctx context.Context, id string, r WorkResult, bas
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET user_action=? WHERE id=?`, r.UserAction, id); err != nil {
 			return err
+		}
+		if r.Category != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET category=? WHERE id=?`, r.Category, id); err != nil {
+				return err
+			}
+			// The step that answered directly was created before the category was known.
+			if _, err := tx.ExecContext(ctx, `UPDATE steps SET category=? WHERE task_id=? AND category=''`, r.Category, id); err != nil {
+				return err
+			}
 		}
 		// A date the human set or confirmed is the human's: the secretary's proposal only fills an empty or tentative one.
 		if r.Due != "" {
@@ -851,19 +887,35 @@ func (s *Store) ListActivity(ctx context.Context, limit int) ([]Activity, error)
 
 // ClaimJob leases the oldest runnable job: a queued one that is due, or a running one whose lease expired
 // (its worker died). Returns nil when there is nothing to do.
+//
+// A step that names a resource is not claimed while another step holding the same resource is running: the
+// resource works as a mutex, taken here by marking the step as running, and given back when the step finishes.
 func (s *Store) ClaimJob(ctx context.Context, now time.Time, lease time.Duration) (*Job, error) {
 	n := now.UnixMilli()
-	var j Job
-	err := s.db.QueryRowContext(ctx, `UPDATE jobs SET state='running', attempts=attempts+1, lease_until=?1
-		WHERE id=(SELECT id FROM jobs WHERE (state='queued' AND run_after<=?2) OR (state='running' AND lease_until<?2) ORDER BY id LIMIT 1)
-		RETURNING id,kind,ref,attempts,max_attempts`, n+lease.Milliseconds(), n).Scan(&j.ID, &j.Kind, &j.Ref, &j.Attempts, &j.MaxAttempts)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &j, nil
+	var j *Job
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		var c Job
+		err := tx.QueryRowContext(ctx, `UPDATE jobs SET state='running', attempts=attempts+1, lease_until=?1
+			WHERE id=(SELECT j.id FROM jobs j WHERE ((j.state='queued' AND j.run_after<=?2) OR (j.state='running' AND j.lease_until<?2))
+				AND NOT (j.kind='step' AND EXISTS (SELECT 1 FROM steps mine JOIN steps other
+					ON other.resource=mine.resource AND other.id<>mine.id AND other.state='running'
+					WHERE mine.id=j.ref AND mine.resource<>''))
+				ORDER BY j.id LIMIT 1)
+			RETURNING id,kind,ref,attempts,max_attempts`, n+lease.Milliseconds(), n).Scan(&c.ID, &c.Kind, &c.Ref, &c.Attempts, &c.MaxAttempts)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		j = &c
+		if c.Kind != JobStep {
+			return nil
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE steps SET state=?, started_at=? WHERE id=? AND state=?`, StepRunning, n, c.Ref, StepQueued)
+		return err
+	})
+	return j, err
 }
 
 func (s *Store) CompleteJob(ctx context.Context, id int64) error {

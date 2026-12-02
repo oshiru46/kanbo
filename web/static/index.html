@@ -46,6 +46,29 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 ui-monospace,monos
 .field{display:flex;align-items:center;gap:8px;margin-bottom:8px}.field select{flex:1;min-width:0}
 .agent{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
 a{color:var(--accent);overflow-wrap:anywhere}
+[hidden]{display:none !important}
+#graph{flex:1;min-height:0;display:flex;flex-direction:column}
+.graphbar{padding:10px 18px;border-bottom:1px solid var(--line)}
+.graphbody{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 340px}
+#lanes{overflow:auto;padding:14px 18px}
+#stepDetail{border-left:1px solid var(--line);padding:14px;overflow:auto}
+.lane{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:12px 14px;margin-bottom:14px}
+.lanetitle{cursor:pointer}.lanetitle:hover{color:var(--accent)}
+.canvas{position:relative;margin-top:12px}
+.canvas svg{position:absolute;left:0;top:0}
+.edge{fill:none;stroke:var(--muted);stroke-width:1.5}.edge.loose{stroke-dasharray:5 4}.edge.off{opacity:.2}
+.arrowhead{fill:var(--muted)}
+.node{position:absolute;width:210px;height:64px;box-sizing:border-box;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:6px 9px;cursor:pointer;overflow:hidden}
+.node:hover,.node.picked{border-color:var(--accent)}
+.node.off{opacity:.22}
+.node.running{border-color:var(--accent);animation:pulse 1.4s ease-in-out infinite}
+.node.done{border-color:var(--green)}.node.failed{border-color:var(--bad)}
+.node.skipped,.node.cancelled{border-style:dashed;color:var(--muted)}
+.nodetitle{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.nodemeta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@keyframes pulse{50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 30%,transparent)}}
+@media (prefers-reduced-motion: reduce){.node.running{animation:none}}
+@media(max-width:980px){.graphbody{grid-template-columns:1fr}#stepDetail{border-left:0;border-top:1px solid var(--line)}}
 code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:1px 5px}
 @media(max-width:980px){.settings{grid-template-columns:1fr}}
 @media(max-width:980px){body{height:auto}.shell{grid-template-columns:1fr}.pane{border-right:0;border-bottom:1px solid var(--line);overflow:visible}}
@@ -54,7 +77,8 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
 <body>
 <header>
   <div class="brand"><span>✳</span> Kanbo</div>
-  <span class="muted">段階2（途中） · 期限とリマインド</span>
+  <button id="viewTasks" class="primary">タスク</button>
+  <button id="viewGraph">AIの処理</button>
   <div class="spacer"></div>
   <span id="err"></span>
   <button id="notify" hidden>期限の通知を許可</button>
@@ -74,7 +98,7 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
     <small>Kanbo はログイン情報を保存しません。各 CLI に、このPCのユーザーでログインしてある状態をそのまま使います。</small>
   </div>
 </section>
-<div class="shell">
+<div class="shell" id="shell">
   <section class="pane">
     <h2>秘書に渡す</h2>
     <form id="form">
@@ -95,8 +119,20 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
     <input type="search" id="q" placeholder="タスクと受信を検索…" aria-label="検索" style="margin-bottom:10px">
     <div id="tasks"></div>
   </section>
-  <section class="pane" id="detail"><div class="empty">タスクを選ぶと、秘書の調査結果と返信案がここに表示されます。</div></section>
+  <section class="pane" id="detail"><div class="empty">タスクを選ぶと、秘書の答えがここに表示されます。</div></section>
 </div>
+<section id="graph" hidden>
+  <div class="row graphbar">
+    <select id="graphCategory" aria-label="分類"></select>
+    <label class="row" style="gap:5px"><input type="checkbox" id="graphAll"> 完了したタスクも表示</label>
+    <div class="spacer"></div>
+    <small>左から右へ進みます。同じ列のステップは並列に動けます。実線の矢印：前段の成功が必要。破線：前段が終わればよい。同じ色の帯：同じ排他資源（同時には動かない）。</small>
+  </div>
+  <div class="graphbody">
+    <div id="lanes"></div>
+    <aside id="stepDetail"></aside>
+  </div>
+</section>
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -141,7 +177,7 @@ function renderMeta() {
   $('#agent').value = keep;
 }
 async function loadMeta() { meta = await api('GET', '/api/agents'); renderMeta(); renderedKey = ''; }
-let selected = decodeURIComponent(location.hash.slice(1)) || null;   // selected task id, kept in the URL
+let selected = location.hash === '#graph' ? null : decodeURIComponent(location.hash.slice(1)) || null;   // selected task id, kept in the URL
 let renderedKey = '';     // what the detail pane currently shows; avoids clobbering text being typed
 
 async function api(method, url, body) {
@@ -328,7 +364,103 @@ function renderDetail(d) {
   $('#detail').innerHTML = h;
 }
 
+// ---- step graph ----
+// Each task is a lane; its steps are laid out left to right by dependency depth, so steps in the same column
+// can run side by side. Arrows are dependencies; a coloured band marks steps sharing an exclusive resource.
+const STEP_STATE = {
+  pending: ['前段待ち', ''], queued: ['実行待ち', 'run'], running: ['実行中', 'run'], done: ['成功', 'go'],
+  failed: ['失敗', 'bad'], skipped: ['未実行', ''], cancelled: ['中止', ''],
+};
+const NODE_W = 210, NODE_H = 64, GAP_X = 56, GAP_Y = 14;
+let graph = { tasks: [], categories: [] };
+let graphFilter = { category: '', all: false };
+let pickedStep = null;
+
+const categoryLabel = key => (graph.categories.find(c => c.key === key) || {}).label || key || '未分類';
+// A stable colour per resource name, so the same resource looks the same in every lane.
+function resourceColor(name) {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360;
+  return `hsl(${h} 70% 55%)`;
+}
+const seconds = s => s.finished_at && s.started_at ? `${Math.max(1, Math.round((s.finished_at - s.started_at) / 1000))}秒` : '';
+
+// Positions for one task's steps. A part without dependencies still comes after the plan step that created it.
+function layoutLane(steps) {
+  const byId = Object.fromEntries(steps.map(s => [s.id, s]));
+  const root = steps.find(s => s.kind === 'plan');
+  const deps = s => {
+    const own = s.depends.filter(d => byId[d.step]);
+    return own.length || !root || s === root ? own : [{ step: root.id, need: 'success', implied: true }];
+  };
+  const depth = {};
+  const depthOf = s => depth[s.id] ??= Math.max(-1, ...deps(s).map(d => depthOf(byId[d.step]))) + 1;
+  const rows = {};
+  const nodes = steps.map(s => {
+    const col = depthOf(s);
+    const row = rows[col] = (rows[col] ?? -1) + 1;
+    return { step: s, x: col * (NODE_W + GAP_X), y: row * (NODE_H + GAP_Y) };
+  });
+  const at = Object.fromEntries(nodes.map(n => [n.step.id, n]));
+  const edges = steps.flatMap(s => deps(s).map(d => ({ from: at[d.step], to: at[s.id], need: d.need })));
+  const width = Math.max(0, ...nodes.map(n => n.x + NODE_W)), height = Math.max(0, ...nodes.map(n => n.y + NODE_H));
+  return { nodes, edges, width, height };
+}
+
+function renderGraph() {
+  $('#graphCategory').innerHTML = `<option value="">すべての分類</option>` +
+    graph.categories.map(c => `<option value="${esc(c.key)}" ${c.key === graphFilter.category ? 'selected' : ''}>${esc(c.label)}</option>`).join('');
+  const match = s => !graphFilter.category || s.category === graphFilter.category;
+  const lanes = graph.tasks.filter(t => t.steps.some(match));
+  $('#lanes').innerHTML = lanes.map(t => {
+    const { nodes, edges, width, height } = layoutLane(t.steps);
+    const running = t.steps.filter(s => s.state === 'running').length;
+    const paths = edges.map(e => {
+      const x1 = e.from.x + NODE_W, y1 = e.from.y + NODE_H / 2, x2 = e.to.x, y2 = e.to.y + NODE_H / 2, mid = (x1 + x2) / 2;
+      const off = !match(e.from.step) || !match(e.to.step);
+      return `<path d="M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2 - 7},${y2}" class="edge ${e.need === 'finished' ? 'loose' : ''} ${off ? 'off' : ''}" marker-end="url(#arrow)"/>`;
+    }).join('');
+    const boxes = nodes.map(({ step: s, x, y }) => `
+      <div class="node ${esc(s.state)} ${match(s) ? '' : 'off'} ${s.id === pickedStep ? 'picked' : ''}" data-step="${esc(s.id)}" style="left:${x}px;top:${y}px;${s.resource ? `border-left:5px solid ${resourceColor(s.resource)}` : ''}">
+        <div class="nodetitle" title="${esc(s.title)}">${esc(s.title)}</div>
+        <div class="row" style="gap:5px;flex-wrap:nowrap">${pill(STEP_STATE[s.state] || [s.state, ''])}<small class="nodemeta" title="${s.resource ? '同じ排他資源を持つステップは同時に動きません' : ''}">${esc(categoryLabel(s.category))}${seconds(s) ? ' · ' + seconds(s) : ''}${s.resource ? ' · 排他：' + esc(s.resource) : ''}</small></div>
+      </div>`).join('');
+    return `<div class="lane">
+      <div class="row"><b class="lanetitle" data-open-task="${esc(t.id)}">${esc(t.title)}</b>${pill(TASK_STATE[t.state] || [t.state, ''])}
+        <small>${esc(categoryLabel(t.category))} · ${t.steps.length}ステップ${running ? ` · ${running}個が実行中` : ''}</small></div>
+      <div class="canvas" style="width:${width}px;height:${height}px">
+        <svg width="${width}" height="${height}"><defs><marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrowhead"/></marker></defs>${paths}</svg>
+        ${boxes}
+      </div></div>`;
+  }).join('') || `<div class="empty">${graph.tasks.length ? 'この分類のステップはありません。' : 'AIが処理したタスクはまだありません。'}</div>`;
+
+  const s = graph.tasks.flatMap(t => t.steps).find(s => s.id === pickedStep);
+  $('#stepDetail').innerHTML = !s ? '<small>ステップを選ぶと、指示と結果がここに表示されます。</small>' : `
+    <div class="row"><b>${esc(s.title)}</b>${pill(STEP_STATE[s.state] || [s.state, ''])}<small>${esc(categoryLabel(s.category))}${seconds(s) ? ' · ' + seconds(s) : ''}${s.resource ? ' · 排他：' + esc(s.resource) : ''}</small></div>
+    ${s.instructions ? `<h3>指示</h3><div class="text">${esc(s.instructions)}</div>` : ''}
+    ${s.error ? `<div class="notice bad">${esc(s.error)}</div>` : ''}
+    ${s.result ? `<h3>結果</h3><div class="text">${linkify(s.result)}</div>` : ''}`;
+}
+
+async function loadGraph() {
+  graph = await api('GET', '/api/graph' + (graphFilter.all ? '?all=1' : ''));
+  renderGraph();
+}
+
+// The two views share the page: the task panes, or the step graph.
+let view = location.hash === '#graph' ? 'graph' : 'tasks';
+function showView(next) {
+  view = next;
+  $('#shell').hidden = view !== 'tasks';
+  $('#graph').hidden = view !== 'graph';
+  $('#viewTasks').classList.toggle('primary', view === 'tasks');
+  $('#viewGraph').classList.toggle('primary', view === 'graph');
+  history.replaceState(null, '', view === 'graph' ? '#graph' : '#' + encodeURIComponent(selected || ''));
+  refresh().catch(showError);
+}
+
 async function refresh() {
+  if (view === 'graph') return loadGraph();
   const q = query;
   const [st, found] = await Promise.all([api('GET', '/api/state'), q ? api('GET', '/api/search?q=' + encodeURIComponent(q)) : { hits: [] }]);
   if (q !== query) return;   // the search text changed while waiting; a newer refresh is on its way
@@ -345,6 +477,10 @@ async function refresh() {
 document.addEventListener('click', e => {
   const promote = e.target.closest('[data-promote]');
   if (promote) return act(() => api('POST', `/api/events/${encodeURIComponent(promote.dataset.promote)}/promote`, {}));
+  const step = e.target.closest('[data-step]');
+  if (step) { pickedStep = step.dataset.step; return renderGraph(); }
+  const lane = e.target.closest('[data-open-task]');
+  if (lane) { selected = lane.dataset.openTask; renderedKey = ''; return showView('tasks'); }
   const open = e.target.closest('[data-open]');
   if (open) { selected = open.dataset.open; history.replaceState(null, '', '#' + encodeURIComponent(selected)); renderedKey = ''; return act(async () => {}); }
   if (!selected) return;
@@ -370,6 +506,11 @@ document.addEventListener('click', e => {
     return act(() => api('POST', base + '/reply', rerunBody(text)));
   }
 });
+
+$('#viewTasks').addEventListener('click', () => showView('tasks'));
+$('#viewGraph').addEventListener('click', () => showView('graph'));
+$('#graphCategory').addEventListener('change', e => { graphFilter.category = e.target.value; renderGraph(); });
+$('#graphAll').addEventListener('change', e => { graphFilter.all = e.target.checked; refresh().catch(showError); });
 
 $('#settingsBtn').addEventListener('click', () => {
   const panel = $('#settings');
@@ -404,7 +545,7 @@ $('#notify').addEventListener('click', () => Notification.requestPermission().th
 // Dates move even when nothing else changes: look again every ten minutes.
 setInterval(() => refresh().catch(showError), 10 * 60 * 1000);
 
-loadMeta().then(() => refresh()).catch(showError);
+loadMeta().then(() => showView(view)).catch(showError);
 
 const es = new EventSource('/api/stream');
 es.addEventListener('changed', () => refresh().catch(showError));

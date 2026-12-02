@@ -264,3 +264,49 @@ func TestDueAndTodoEndpoints(t *testing.T) {
 		t.Errorf("complete twice: %d, want 409", got)
 	}
 }
+
+func TestGraphEndpoint(t *testing.T) {
+	st, h := newTestServer(t)
+	ctx := context.Background()
+	ev, _, _ := st.AddEvent(ctx, "", "手動", "自分", "製品を比べる", "")
+	task, _, err := st.CreateTaskFromEvent(ctx, ev.ID, "製品の比較", false, "依頼")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Tasks []store.GraphTask `json:"tasks"`
+	}
+	get := func(path string) {
+		t.Helper()
+		got.Tasks = nil
+		w := do(h, "GET", path, "", nil)
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %v", path, w.Code, err)
+		}
+	}
+	// A task nobody has worked on yet has no steps and is not in the graph.
+	if get("/api/graph"); len(got.Tasks) != 0 {
+		t.Fatalf("graph before any work: %+v", got.Tasks)
+	}
+	if err := st.StartTask(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	root, err := st.BeginRound(ctx, task.ID, []string{ev.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := []store.PlanPart{{Key: "a", Title: "製品A", Category: "research"}, {Key: "b", Title: "製品B", Category: "research", Resource: "repo",
+		Deps: []store.PlanDep{{Key: "a", Need: store.NeedFinished}}}}
+	if err := st.CreatePlan(ctx, root.ID, "research", parts); err != nil {
+		t.Fatal(err)
+	}
+	get("/api/graph")
+	if len(got.Tasks) != 1 || got.Tasks[0].Category != "research" || len(got.Tasks[0].Steps) != 4 {
+		t.Fatalf("graph: %+v", got.Tasks)
+	}
+	steps := got.Tasks[0].Steps
+	if steps[0].Kind != store.StepPlan || steps[1].State != store.StepQueued || steps[2].State != store.StepPending ||
+		steps[2].Resource != "repo" || len(steps[2].Depends) != 1 || steps[2].Depends[0].Need != store.NeedFinished || steps[3].Kind != store.StepFinal {
+		t.Fatalf("steps: %+v", steps)
+	}
+}

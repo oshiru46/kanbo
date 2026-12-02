@@ -88,9 +88,13 @@ func run(port, dbPath, triageAgent, workAgent string) error {
 	if err != nil {
 		return err
 	}
+	var categories []server.Category
+	for _, c := range engine.Categories {
+		categories = append(categories, server.Category{Key: c.Key, Label: c.Label})
+	}
 	srv := &http.Server{
 		Handler: (&server.Server{Store: st, Hub: hub, Wake: eng.Wake, UI: web.FS(), Port: port,
-			Agents: reg, DefaultTriage: triageAgent, DefaultWork: workAgent}).Handler(),
+			Agents: reg, DefaultTriage: triageAgent, DefaultWork: workAgent, Categories: categories}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	slog.Info("kanbo started", "url", "http://127.0.0.1:"+port, "db", dbPath)

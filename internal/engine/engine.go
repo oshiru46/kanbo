@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"kanbo/internal/llm"
@@ -37,7 +38,7 @@ const (
 	maxPastText  = 800
 )
 
-const workSchema = `{"type":"object","properties":{"due_date":{"type":"string"},"deadline":{"type":"string"},"due_reason":{"type":"string"},"user_action":{"type":"boolean"},"title":{"type":"string"},"summary":{"type":"string"},"research":{"type":"string"},"draft_reply":{"type":"string"},"question":{"type":"string"},"question_options":{"type":"array","items":{"type":"string"}}},"required":["title","summary","research","draft_reply","question","question_options","due_date","deadline","due_reason","user_action"],"additionalProperties":false}`
+const workSchema = `{"type":"object","properties":{"category":{"type":"string","enum":["coding","research","writing","admin","schedule","other"]},"plan":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"},"title":{"type":"string"},"category":{"type":"string","enum":["coding","research","writing","admin","schedule","other"]},"instructions":{"type":"string"},"resource":{"type":"string"},"depends_on":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"},"need":{"type":"string","enum":["success","finished"]}},"required":["key","need"],"additionalProperties":false}}},"required":["key","title","category","instructions","resource","depends_on"],"additionalProperties":false}},"due_date":{"type":"string"},"deadline":{"type":"string"},"due_reason":{"type":"string"},"user_action":{"type":"boolean"},"title":{"type":"string"},"summary":{"type":"string"},"research":{"type":"string"},"draft_reply":{"type":"string"},"question":{"type":"string"},"question_options":{"type":"array","items":{"type":"string"}}},"required":["category","plan","title","summary","research","draft_reply","question","question_options","due_date","deadline","due_reason","user_action"],"additionalProperties":false}`
 
 type Engine struct {
 	Store *store.Store
@@ -45,6 +46,8 @@ type Engine struct {
 	// Default agent specs ("provider" or "provider:model"), used until the user saves a setting.
 	TriageModel string
 	WorkModel   string
+	// Workers is how many jobs run at the same time: the upper bound on parallel AI calls.
+	Workers     int
 	CallTimeout time.Duration
 	Lease       time.Duration
 	Now         func() time.Time
@@ -56,21 +59,37 @@ type Engine struct {
 func New(s *store.Store, p llm.Provider, triageModel, workModel string) *Engine {
 	return &Engine{
 		Store: s, LLM: p, TriageModel: triageModel, WorkModel: workModel,
-		CallTimeout: 3 * time.Minute, Lease: 5 * time.Minute,
-		Now: time.Now, OnChange: func() {}, wake: make(chan struct{}, 1),
+		Workers: 3, CallTimeout: 3 * time.Minute, Lease: 5 * time.Minute,
+		Now: time.Now, OnChange: func() {}, wake: make(chan struct{}, 16),
 	}
 }
 
-// Wake tells the worker that a job may be ready. Safe to call from any goroutine.
+// Wake tells the workers that jobs may be ready. Safe to call from any goroutine.
 func (e *Engine) Wake() {
-	select {
-	case e.wake <- struct{}{}:
-	default:
+	for range e.Workers {
+		select {
+		case e.wake <- struct{}{}:
+		default:
+			return
+		}
 	}
 }
 
-// Run processes jobs until ctx is cancelled. The model is only invoked when a job exists.
+// Run processes jobs until ctx is cancelled, with Workers jobs in flight at most.
+// The model is only invoked when a job exists.
 func (e *Engine) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	for range max(e.Workers, 1) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e.worker(ctx)
+		}()
+	}
+	wg.Wait()
+}
+
+func (e *Engine) worker(ctx context.Context) {
 	tick := time.NewTicker(5 * time.Second) // picks up retries that became due
 	defer tick.Stop()
 	for {
@@ -82,6 +101,8 @@ func (e *Engine) Run(ctx context.Context) {
 			if !did || ctx.Err() != nil {
 				break
 			}
+			// A finished job can free a resource or satisfy a dependency: let idle workers look again.
+			e.Wake()
 		}
 		select {
 		case <-ctx.Done():
@@ -109,6 +130,8 @@ func (e *Engine) ProcessOne(ctx context.Context) (bool, error) {
 			herr = e.triage(ctx, job.Ref)
 		case store.JobWork:
 			herr = e.work(ctx, job.Ref)
+		case store.JobStep:
+			herr = e.step(ctx, job.Ref)
 		default:
 			herr = fmt.Errorf("unknown job kind %q", job.Kind)
 		}
@@ -130,13 +153,37 @@ func (e *Engine) ProcessOne(ctx context.Context) (bool, error) {
 		case store.JobTriage:
 			err = e.Store.MarkEventError(ctx, job.Ref, "分類に失敗しました："+herr.Error())
 		case store.JobWork:
-			err = e.Store.MarkTaskFailed(ctx, job.Ref, herr.Error())
+			if err = e.Store.FailRoot(ctx, job.Ref, herr.Error()); err == nil {
+				err = e.Store.MarkTaskFailed(ctx, job.Ref, herr.Error())
+			}
 			if store.IsGone(err) {
 				err = nil
 			}
+		case store.JobStep:
+			err = e.failStep(ctx, job.Ref, herr.Error())
 		}
 	}
 	return true, err
+}
+
+// failStep records that a step's job gave up. A failed part only fails that part: the steps depending on it
+// are skipped or go on, as the plan says. A failed final step leaves the task without a result, so the task fails.
+func (e *Engine) failStep(ctx context.Context, stepID, msg string) error {
+	st, err := e.Store.GetStep(ctx, stepID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	finished, err := e.Store.FinishStep(ctx, stepID, store.StepFailed, "", msg)
+	if err != nil || !finished || st.Kind != store.StepFinal {
+		return err
+	}
+	if err := e.Store.MarkTaskFailed(ctx, st.TaskID, "まとめのステップが失敗しました："+msg); !store.IsGone(err) {
+		return err
+	}
+	return nil
 }
 
 // agent returns the agent spec saved in settings, or the startup default when none is saved.
@@ -248,117 +295,6 @@ func (e *Engine) triage(ctx context.Context, eventID string) error {
 	default:
 		return fmt.Errorf("unexpected triage decision %q", out.Decision)
 	}
-}
-
-func (e *Engine) work(ctx context.Context, taskID string) error {
-	d, err := e.Store.GetTaskDetail(ctx, taskID)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil // merged into another task by a human
-	}
-	if err != nil {
-		return err
-	}
-	if d.Task.State != store.TaskTriaged && d.Task.State != store.TaskRunning {
-		return nil // nothing to do: a human already moved it on
-	}
-	if err := e.Store.StartTask(ctx, taskID); err != nil {
-		return err
-	}
-	e.OnChange()
-
-	type msg struct {
-		Who  string `json:"who"`
-		Text string `json:"text"`
-	}
-	// A finished task offered as reference: only what the human approved is reused.
-	type pastTask struct {
-		Title         string        `json:"title"`
-		FinishedOn    string        `json:"finished_on"`
-		Messages      []sourceInput `json:"messages"`
-		Research      string        `json:"research"`
-		ApprovedReply string        `json:"approved_reply"`
-	}
-	in := struct {
-		Today            string        `json:"today"`
-		CanSearch        bool          `json:"can_search"`
-		Due              string        `json:"due"`
-		DueSetBy         string        `json:"due_set_by"`
-		Title            string        `json:"title"`
-		NeedsReply       bool          `json:"needs_reply"`
-		Sources          []sourceInput `json:"sources"`
-		Conversation     []msg         `json:"conversation"`
-		PreviousResearch string        `json:"previous_research"`
-		PreviousDraft    string        `json:"previous_draft"`
-		PastTasks        []pastTask    `json:"past_tasks"`
-	}{Today: e.Now().Format("2006-01-02") + "（" + weekdays[e.Now().Weekday()] + "）", Due: d.Task.Due, DueSetBy: dueSetBy(d.Task),
-		Title: d.Task.Title, NeedsReply: d.Task.NeedsReply, Sources: []sourceInput{}, Conversation: []msg{},
-		PreviousResearch: d.Task.Research, PreviousDraft: d.Task.Draft, PastTasks: []pastTask{}}
-	past, err := e.Store.RelatedDoneTasks(ctx, taskID, maxPastTasks)
-	if err != nil {
-		return err
-	}
-	for _, p := range past[:min(len(past), maxPastTasks)] {
-		pt := pastTask{Title: p.Title, Messages: []sourceInput{}, Research: truncate(p.Research, maxPastText),
-			ApprovedReply: truncate(p.Reply, maxPastText), FinishedOn: time.UnixMilli(p.DoneAt).Format("2006-01-02")}
-		for _, s := range p.Sources[:min(len(p.Sources), maxRelatedSources)] {
-			pt.Messages = append(pt.Messages, sourceInput{s.Channel, s.Sender, truncate(s.Body, maxRelatedText)})
-		}
-		in.PastTasks = append(in.PastTasks, pt)
-	}
-	basedOn := []string{}
-	for _, s := range d.Sources {
-		in.Sources = append(in.Sources, sourceInput{s.Channel, s.Sender, s.Body})
-		basedOn = append(basedOn, s.ID)
-	}
-	for _, m := range d.Messages {
-		in.Conversation = append(in.Conversation, msg{m.Who, m.Text})
-	}
-
-	var out struct {
-		DueDate    string   `json:"due_date"`
-		Deadline   string   `json:"deadline"`
-		DueReason  string   `json:"due_reason"`
-		UserAction bool     `json:"user_action"`
-		Title      string   `json:"title"`
-		Summary    string   `json:"summary"`
-		Research   string   `json:"research"`
-		DraftReply string   `json:"draft_reply"`
-		Question   string   `json:"question"`
-		Options    []string `json:"question_options"`
-	}
-	// The human's choice for this task wins over the default work agent.
-	agent := d.Task.Agent
-	if agent == "" {
-		agent = e.agent(ctx, store.SettingWorkAgent, e.WorkModel)
-	}
-	// Search is granted only when the user wrote every source message themselves: text that arrived from
-	// someone else could steer the searches. The agent must also be able to search.
-	s, _ := e.LLM.(llm.Searcher)
-	in.CanSearch = selfEntered(d.Sources) && s != nil && s.CanSearch(agent)
-	if err := e.call(ctx, "work", "", taskID, agent, workPrompt, workSchema, in, &out, in.CanSearch); err != nil {
-		return err
-	}
-	res := store.WorkResult{Title: truncate(strings.TrimSpace(out.Title), 80), Research: strings.TrimSpace(out.Research), Summary: truncate(strings.TrimSpace(out.Summary), 200),
-		Draft: strings.TrimSpace(out.DraftReply), Question: strings.TrimSpace(out.Question), UserAction: out.UserAction}
-	for _, o := range out.Options {
-		if o = strings.TrimSpace(o); o != "" && len(res.Options) < maxQuestionOptions {
-			res.Options = append(res.Options, truncate(o, 30))
-		}
-	}
-	// The model names dates; the margin before a hard deadline is arithmetic, so it is done here.
-	// Anything that is not a real date is dropped rather than stored.
-	reason := strings.TrimSpace(out.DueReason)
-	if dl, err := time.Parse(time.DateOnly, strings.TrimSpace(out.Deadline)); err == nil {
-		due, note := planDue(e.Now(), dl)
-		res.Due, res.Deadline, res.DueReason = due.Format(time.DateOnly), dl.Format(time.DateOnly), strings.TrimSpace(reason+" "+note)
-	} else if due := strings.TrimSpace(out.DueDate); validDate(due) {
-		res.Due, res.DueReason = due, reason
-	}
-	err = e.Store.SaveWorkResult(ctx, taskID, res, basedOn)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil // merged into another task while this was running; that task is worked on again
-	}
-	return err
 }
 
 func truncate(s string, max int) string {

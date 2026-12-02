@@ -50,6 +50,12 @@ func (h *Hub) subscribe() (chan struct{}, func()) {
 	}
 }
 
+// Category is one kind of work: the key stored on tasks and steps, and its label for the UI.
+type Category struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+}
+
 type Server struct {
 	Store *store.Store
 	// Agents routes to the installed agent CLIs; DefaultTriage/DefaultWork apply until the user saves a setting.
@@ -59,6 +65,8 @@ type Server struct {
 	Hub           *Hub
 	Wake          func()
 	UI            fs.FS
+	// Categories are the kinds of work a step can have, for the graph's filter.
+	Categories []Category
 	// Port the server listens on; used to reject requests addressed to any other host.
 	Port string
 }
@@ -76,6 +84,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/split", s.split)
 	mux.HandleFunc("POST /api/tasks/{id}/merge", s.merge)
 	mux.HandleFunc("GET /api/search", s.search)
+	mux.HandleFunc("GET /api/graph", s.graph)
 	mux.HandleFunc("GET /api/agents", s.agents)
 	mux.HandleFunc("PUT /api/settings", s.saveSettings)
 	mux.HandleFunc("GET /api/stream", s.stream)
@@ -338,6 +347,21 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"hits": hits})
+}
+
+// graph returns the tasks that have AI steps, each with the steps of its current round.
+// Finished tasks are included only with ?all=1.
+func (s *Server) graph(w http.ResponseWriter, r *http.Request) {
+	tasks, err := s.Store.ListGraph(r.Context(), r.URL.Query().Get("all") == "1", 100)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	categories := s.Categories
+	if categories == nil {
+		categories = []Category{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks, "categories": categories})
 }
 
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) {

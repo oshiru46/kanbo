@@ -154,6 +154,7 @@ func (s *Store) MergeTasks(ctx context.Context, fromID, intoID string) error {
 			`UPDATE events SET task_id=?1 WHERE task_id=?2`,
 			`UPDATE task_messages SET task_id=?1 WHERE task_id=?2`,
 			`UPDATE traces SET task_id=?1 WHERE task_id=?2`,
+			`DELETE FROM steps WHERE task_id=?2`,
 			`DELETE FROM tasks WHERE id=?2`,
 		} {
 			if _, err := tx.ExecContext(ctx, q, intoID, fromID); err != nil {
