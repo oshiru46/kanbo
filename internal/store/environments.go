@@ -37,8 +37,15 @@ type Environment struct {
 	// Default marks the environment used when no rule matches. At most one environment is the default.
 	Default bool `json:"default"`
 	// Auto marks an environment Kanbo registered by itself at startup.
-	Auto      bool  `json:"auto"`
-	CreatedAt int64 `json:"created_at"`
+	Auto bool `json:"auto"`
+	// AutoRun lets steps change files there without asking first. Off (the default), every run waits for
+	// the human to allow it.
+	AutoRun bool `json:"auto_run"`
+	// AllowShell lets the agent run commands (tests, builds). Commands are not confined to the work folder.
+	AllowShell bool `json:"allow_shell"`
+	// PushRepos are the repositories (or folders of repositories) whose work branch may be pushed.
+	PushRepos []string `json:"push_repos"`
+	CreatedAt int64    `json:"created_at"`
 }
 
 // Rule sends matching coding steps to an environment. Every condition that is set must hold; an empty
@@ -57,18 +64,22 @@ type Rule struct {
 	Enabled bool   `json:"enabled"`
 }
 
-const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at`
+const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at,auto_run,allow_shell,push_repos`
 
 func scanEnv(row interface{ Scan(...any) error }) (Environment, error) {
 	var e Environment
-	var dirs string
-	err := row.Scan(&e.ID, &e.Name, &e.Kind, &e.Target, &e.Agent, &dirs, &e.MaxParallel, &e.Enabled, &e.Default, &e.Auto, &e.CreatedAt)
+	var dirs, push string
+	err := row.Scan(&e.ID, &e.Name, &e.Kind, &e.Target, &e.Agent, &dirs, &e.MaxParallel, &e.Enabled, &e.Default, &e.Auto, &e.CreatedAt,
+		&e.AutoRun, &e.AllowShell, &push)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, ErrNotFound
 	}
-	e.Workdirs = []string{}
+	e.Workdirs, e.PushRepos = []string{}, []string{}
 	if err == nil && dirs != "" {
 		json.Unmarshal([]byte(dirs), &e.Workdirs)
+	}
+	if err == nil && push != "" {
+		json.Unmarshal([]byte(push), &e.PushRepos)
 	}
 	return e, err
 }
@@ -135,6 +146,7 @@ func cleanList(items []string) []string {
 // Making it the default takes the mark away from any other.
 func (s *Store) SaveEnvironment(ctx context.Context, e Environment) (Environment, error) {
 	e.Name, e.Target, e.Agent, e.Workdirs = strings.TrimSpace(e.Name), strings.TrimSpace(e.Target), strings.TrimSpace(e.Agent), cleanList(e.Workdirs)
+	e.PushRepos = cleanList(e.PushRepos)
 	switch {
 	case e.Name == "":
 		return e, fmt.Errorf("%w: name is required", ErrBadInput)
@@ -149,16 +161,18 @@ func (s *Store) SaveEnvironment(ctx context.Context, e Environment) (Environment
 		e.Target = ""
 	}
 	dirs, _ := json.Marshal(e.Workdirs)
+	push, _ := json.Marshal(e.PushRepos)
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if e.ID == "" {
 			e.ID, e.CreatedAt = newID("env"), nowMS()
-			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-				e.ID, e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.Auto, e.CreatedAt); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				e.ID, e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.Auto, e.CreatedAt,
+				e.AutoRun, e.AllowShell, string(push)); err != nil {
 				return err
 			}
 		} else {
-			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=? WHERE id=?`,
-				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.ID)
+			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=?, auto_run=?, allow_shell=?, push_repos=? WHERE id=?`,
+				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.AutoRun, e.AllowShell, string(push), e.ID)
 			if err != nil {
 				return err
 			}
@@ -306,8 +320,8 @@ func normPath(p string) string {
 	return strings.TrimRight(strings.ToLower(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/")), "/")
 }
 
-// under reports whether path is dir or lies inside it.
-func under(path, dir string) bool {
+// Under reports whether path is dir or lies inside it.
+func Under(path, dir string) bool {
 	path, dir = normPath(path), normPath(dir)
 	return dir != "" && (path == dir || strings.HasPrefix(path, dir+"/"))
 }
@@ -326,7 +340,7 @@ func PickRoute(envs []Environment, rules []Rule, text, repo string) Route {
 		if !r.Enabled || !ok || !env.Enabled {
 			continue
 		}
-		if r.PathPrefix != "" && !under(repo, r.PathPrefix) {
+		if r.PathPrefix != "" && !Under(repo, r.PathPrefix) {
 			continue
 		}
 		if r.Keywords != "" {
@@ -374,7 +388,7 @@ func (s *Store) SetStepEnvironment(ctx context.Context, stepID, envID string) er
 			}
 		}
 		now := nowMS()
-		if _, err := tx.ExecContext(ctx, `UPDATE steps SET env_id=?, env_note=? WHERE id=?`, envID, note, stepID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE steps SET env_id=?, env_note=?, agent='' WHERE id=?`, envID, note, stepID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET updated_at=? WHERE id=?`, now, st.TaskID); err != nil {
@@ -389,8 +403,13 @@ func (s *Store) SetStepEnvironment(ctx context.Context, stepID, envID string) er
 // RouteStep records the repository a step works in and where the rules send it. It is how the secretary's
 // routing is stored: a proposal the human can override with SetStepEnvironment.
 func (s *Store) RouteStep(ctx context.Context, stepID, repo string, r Route) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE steps SET repo=?, env_id=?, env_note=? WHERE id=?`, repo, r.EnvID, r.Note, stepID)
+	_, err := s.db.ExecContext(ctx, `UPDATE steps SET repo=?, env_id=?, env_note=?, agent=? WHERE id=?`, repo, r.EnvID, r.Note, r.Agent, stepID)
 	return err
+}
+
+// GetEnvironment returns one environment.
+func (s *Store) GetEnvironment(ctx context.Context, id string) (Environment, error) {
+	return scanEnv(s.db.QueryRowContext(ctx, `SELECT `+envCols+` FROM environments WHERE id=?`, id))
 }
 
 // RepoResource is the exclusive resource that stands for a repository: steps working in the same repository

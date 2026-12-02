@@ -138,6 +138,8 @@ func hasCycle(parts []store.PlanPart) bool {
 type workspace struct {
 	Path        string `json:"path"`
 	Environment string `json:"environment"`
+	// Runs says that a coding step in this folder really reads and changes the files there.
+	Runs bool `json:"runs"`
 }
 
 // stepResult is what a later step is told about an earlier one.
@@ -212,6 +214,9 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 		}
 		return e.Store.CreatePlan(ctx, root.ID, category(out.Category), parts)
 	}
+	if part, ok := e.runPart(ctx, envs, rules, out); ok {
+		return e.Store.CreatePlan(ctx, root.ID, store.CategoryCoding, []store.PlanPart{part})
+	}
 	if err := e.saveAnswer(ctx, taskID, root.ID, out, basedOn); err != nil {
 		return err
 	}
@@ -219,8 +224,28 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 		return nil
 	}
 	// A coding task answered in one step is routed too, so the graph shows where it would run.
+	return e.Store.RouteStep(ctx, root.ID, strings.TrimSpace(out.Repo), e.routeWhole(envs, rules, out))
+}
+
+func (e *Engine) routeWhole(envs []store.Environment, rules []store.Rule, out workAnswer) store.Route {
+	return store.PickRoute(envs, rules, out.Title+"\n"+out.Summary, strings.TrimSpace(out.Repo))
+}
+
+// runPart turns a coding task that was answered without a plan into a plan of one part, when that part can
+// really run in an environment: what the secretary wrote without seeing the code becomes the part's brief.
+func (e *Engine) runPart(ctx context.Context, envs []store.Environment, rules []store.Rule, out workAnswer) (store.PlanPart, bool) {
 	repo := strings.TrimSpace(out.Repo)
-	return e.Store.RouteStep(ctx, root.ID, repo, store.PickRoute(envs, rules, out.Title+"\n"+out.Summary, repo))
+	if category(out.Category) != store.CategoryCoding || repo == "" || strings.TrimSpace(out.Question) != "" {
+		return store.PlanPart{}, false
+	}
+	route := e.routeWhole(envs, rules, out)
+	if _, why := e.target(ctx, repo, route.EnvID, route.Agent); why != "" {
+		return store.PlanPart{}, false
+	}
+	brief := strings.TrimSpace(out.Summary + "\n\n" + out.Research)
+	return store.PlanPart{Key: "run", Title: truncate(strings.TrimSpace(out.Title), 60), Category: store.CategoryCoding,
+		Instructions: "依頼の内容をこのリポジトリで行ってください。以下は、コードを見ずに書いた事前の見立てです。\n\n" + brief,
+		Resource:     store.RepoResource(repo), Repo: repo, Route: route}, true
 }
 
 // step runs one part or the final step of a plan. The job is only claimed once the step's dependencies are
@@ -279,12 +304,13 @@ func (e *Engine) step(ctx context.Context, stepID string) error {
 		Text string `json:"text"`
 	}
 	in := struct {
-		Today        string        `json:"today"`
-		CanSearch    bool          `json:"can_search"`
-		TaskTitle    string        `json:"task_title"`
-		Sources      []sourceInput `json:"sources"`
-		Conversation []msg         `json:"conversation"`
-		Step         struct {
+		Today          string        `json:"today"`
+		CanSearch      bool          `json:"can_search"`
+		CanRunCommands bool          `json:"can_run_commands"`
+		TaskTitle      string        `json:"task_title"`
+		Sources        []sourceInput `json:"sources"`
+		Conversation   []msg         `json:"conversation"`
+		Step           struct {
 			Title        string `json:"title"`
 			Instructions string `json:"instructions"`
 		} `json:"step"`
@@ -297,6 +323,20 @@ func (e *Engine) step(ctx context.Context, stepID string) error {
 	for _, m := range d.Messages {
 		in.Conversation = append(in.Conversation, msg{m.Who, m.Text})
 	}
+	// A coding step that can really run does so in its environment, once the human allowed it (or the
+	// environment is set to run without asking). Otherwise it is answered in writing, saying why.
+	notRun := ""
+	if st.Category == store.CategoryCoding && st.Repo != "" {
+		t, why := e.target(ctx, st.Repo, st.EnvID, st.Agent)
+		if why == "" {
+			if needsApproval(t.env, st, d.Sources) {
+				return e.Store.HoldStep(ctx, st.ID)
+			}
+			in.CanRunCommands = t.env.AllowShell
+			return e.run(ctx, st, t, in)
+		}
+		notRun = "\n\n（ファイルは変更していません。文章での案です。理由：" + why + "）"
+	}
 	agent, canSearch := e.workAgent(ctx, d)
 	in.CanSearch = canSearch
 	var out struct {
@@ -307,6 +347,7 @@ func (e *Engine) step(ctx context.Context, stepID string) error {
 	if err := e.call(ctx, "step", "", st.TaskID, agent, partPrompt, partSchema, in, &out, canSearch); err != nil {
 		return err
 	}
+	out.Result = strings.TrimSpace(out.Result) + notRun
 	state, reason := store.StepDone, ""
 	if !out.Succeeded {
 		state, reason = store.StepFailed, strings.TrimSpace(out.FailureReason)
@@ -363,7 +404,8 @@ func (e *Engine) answer(ctx context.Context, d store.TaskDetail, results []stepR
 	for _, env := range envs {
 		for _, dir := range env.Workdirs {
 			if env.Enabled {
-				in.Workspaces = append(in.Workspaces, workspace{dir, env.Name})
+				runs := e.Coder != nil && e.WorkRoot != "" && env.Kind == store.EnvLocal
+				in.Workspaces = append(in.Workspaces, workspace{dir, env.Name, runs})
 			}
 		}
 	}

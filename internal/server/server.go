@@ -183,7 +183,12 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": events, "tasks": tasks, "activity": activity})
+	waiting, err := s.Store.ListWaitingSteps(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": events, "tasks": tasks, "activity": activity, "waiting_steps": waiting})
 }
 
 func (s *Server) addEvent(w http.ResponseWriter, r *http.Request) {

@@ -92,6 +92,9 @@ func TestEnvironmentAndRuleEndpoints(t *testing.T) {
 	if got := call("DELETE", "/api/environments/"+id, `{}`, nil); got != http.StatusOK {
 		t.Errorf("delete environment: %d", got)
 	}
+	if got := call("POST", "/api/steps/step_nope/decision", `{"allow":true}`, nil); got != http.StatusNotFound {
+		t.Errorf("decision on unknown step: %d, want 404", got)
+	}
 	if got := call("PUT", "/api/steps/step_nope/environment", `{"environment_id":""}`, nil); got != http.StatusNotFound {
 		t.Errorf("override on unknown step: %d, want 404", got)
 	}

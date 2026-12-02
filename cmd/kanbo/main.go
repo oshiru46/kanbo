@@ -89,6 +89,12 @@ func run(port, dbPath, triageAgent, workAgent string) error {
 	hub := server.NewHub()
 	eng := engine.New(st, reg, triageAgent, workAgent)
 	eng.OnChange = hub.Notify
+	// Coding steps run in git worktrees kept next to the database.
+	dataDir, err := filepath.Abs(filepath.Dir(dbPath))
+	if err != nil {
+		return err
+	}
+	eng.Coder, eng.WorkRoot = reg, filepath.Join(dataDir, "worktrees")
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)

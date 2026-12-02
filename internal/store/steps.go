@@ -29,6 +29,7 @@ const (
 	StepPending   = "pending"
 	StepQueued    = "queued"
 	StepRunning   = "running"
+	StepApproval  = "approval" // would change files; waits for the human to allow the run
 	StepDone      = "done"
 	StepFailed    = "failed"
 	StepSkipped   = "skipped"   // a dependency it needed to succeed did not
@@ -63,9 +64,17 @@ type Step struct {
 	Resource string `json:"resource"`
 	// Repo is the repository or folder a coding step works in; EnvID is the execution environment it is routed
 	// to and EnvNote how that was decided. All three are empty for steps that are not coding.
-	Repo       string `json:"repo"`
-	EnvID      string `json:"environment_id"`
-	EnvNote    string `json:"environment_note"`
+	Repo    string `json:"repo"`
+	EnvID   string `json:"environment_id"`
+	EnvNote string `json:"environment_note"`
+	// Agent is the agent the routing chose for the step; empty = the environment's own.
+	Agent string `json:"agent"`
+	// Approved is set once the human allowed the step to run in its environment.
+	Approved bool `json:"approved"`
+	// Branch is the work branch the step committed to and Diff what it changed there. Both are empty for
+	// a step that changed nothing.
+	Branch     string `json:"branch"`
+	Diff       string `json:"diff"`
 	State      string `json:"state"`
 	Result     string `json:"result"`
 	Error      string `json:"error"`
@@ -78,13 +87,13 @@ func (s Step) terminal() bool {
 	return s.State == StepDone || s.State == StepFailed || s.State == StepSkipped || s.State == StepCancelled
 }
 
-const stepCols = `id,task_id,rev,seq,kind,title,category,instructions,depends,resource,state,result,error,created_at,started_at,finished_at,repo,env_id,env_note`
+const stepCols = `id,task_id,rev,seq,kind,title,category,instructions,depends,resource,state,result,error,created_at,started_at,finished_at,repo,env_id,env_note,agent,approved,branch,diff`
 
 func scanStep(row interface{ Scan(...any) error }) (Step, error) {
 	var s Step
 	var deps string
 	err := row.Scan(&s.ID, &s.TaskID, &s.Rev, &s.Seq, &s.Kind, &s.Title, &s.Category, &s.Instructions, &deps, &s.Resource,
-		&s.State, &s.Result, &s.Error, &s.CreatedAt, &s.StartedAt, &s.FinishedAt, &s.Repo, &s.EnvID, &s.EnvNote)
+		&s.State, &s.Result, &s.Error, &s.CreatedAt, &s.StartedAt, &s.FinishedAt, &s.Repo, &s.EnvID, &s.EnvNote, &s.Agent, &s.Approved, &s.Branch, &s.Diff)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, ErrNotFound
 	}
@@ -134,9 +143,9 @@ func (s *Store) ListSteps(ctx context.Context, taskID string) ([]Step, error) {
 
 func insertStep(ctx context.Context, tx *sql.Tx, st Step) error {
 	deps, _ := json.Marshal(st.Depends)
-	_, err := tx.ExecContext(ctx, `INSERT INTO steps(`+stepCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := tx.ExecContext(ctx, `INSERT INTO steps(`+stepCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		st.ID, st.TaskID, st.Rev, st.Seq, st.Kind, st.Title, st.Category, st.Instructions, string(deps), st.Resource,
-		st.State, st.Result, st.Error, st.CreatedAt, st.StartedAt, st.FinishedAt, st.Repo, st.EnvID, st.EnvNote)
+		st.State, st.Result, st.Error, st.CreatedAt, st.StartedAt, st.FinishedAt, st.Repo, st.EnvID, st.EnvNote, st.Agent, st.Approved, st.Branch, st.Diff)
 	return err
 }
 
@@ -163,8 +172,8 @@ func (s *Store) BeginRound(ctx context.Context, taskID string, sourceIDs []strin
 			}
 		}
 		rev := t.PlanRev + 1
-		if _, err := tx.ExecContext(ctx, `UPDATE steps SET state=?, finished_at=? WHERE task_id=? AND state IN (?,?,?)`,
-			StepCancelled, now, taskID, StepPending, StepQueued, StepRunning); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE steps SET state=?, finished_at=? WHERE task_id=? AND state IN (?,?,?,?)`,
+			StepCancelled, now, taskID, StepPending, StepQueued, StepRunning, StepApproval); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET plan_rev=?, round_sources=? WHERE id=?`, rev, string(sources), taskID); err != nil {
@@ -235,7 +244,7 @@ func (s *Store) CreatePlan(ctx context.Context, rootID, category string, parts [
 			Category: category, Depends: []Dep{}, State: StepPending, CreatedAt: now}
 		for i, p := range parts {
 			st := Step{ID: ids[p.Key], TaskID: t.ID, Rev: root.Rev, Seq: i + 1, Kind: StepPart, Title: p.Title, Category: p.Category,
-				Instructions: p.Instructions, Resource: p.Resource, Repo: p.Repo, EnvID: p.Route.EnvID, EnvNote: p.Route.Note,
+				Instructions: p.Instructions, Resource: p.Resource, Repo: p.Repo, EnvID: p.Route.EnvID, EnvNote: p.Route.Note, Agent: p.Route.Agent,
 				Depends: []Dep{}, State: StepPending, CreatedAt: now}
 			for _, d := range p.Deps {
 				if id, ok := ids[d.Key]; ok && d.Key != p.Key {

@@ -52,6 +52,42 @@ func NewClaudeCLI() (*ClaudeCLI, error) {
 }
 
 func (c *ClaudeCLI) Structured(ctx context.Context, req Request) (Response, error) {
+	// Run outside any project so no repository files or CLAUDE.md reach the model.
+	if req.WebSearch {
+		// Search only: no page fetching, no files, no commands. Checked by hand against Claude Code 2.1.
+		return c.run(ctx, req, os.TempDir(), "--tools", "WebSearch", "--allowedTools", "WebSearch")
+	}
+	return c.run(ctx, req, os.TempDir(), "--tools", "")
+}
+
+// CodeRequest asks an agent to change the files in Dir and report what it did as structured output.
+type CodeRequest struct {
+	Request
+	// Dir is the folder the agent works in. Its file tools cannot reach outside it.
+	Dir string
+	// AllowShell also lets it run commands. Commands are not confined to Dir.
+	AllowShell bool
+}
+
+// Coder is implemented by providers that can change files in a folder.
+type Coder interface {
+	Code(ctx context.Context, req CodeRequest) (Response, error)
+	CanCode(spec string) bool
+}
+
+// Code runs the CLI inside req.Dir with the file tools. Edits are accepted without asking, which the CLI
+// allows only inside the working directory; --safe-mode keeps the file tools confined to it as well.
+func (c *ClaudeCLI) Code(ctx context.Context, req CodeRequest) (Response, error) {
+	tools := "Read,Edit,Write,Glob,Grep"
+	if req.AllowShell {
+		tools += ",Bash"
+	}
+	return c.run(ctx, req.Request, req.Dir, "--permission-mode", "acceptEdits", "--tools", tools, "--allowedTools", tools)
+}
+
+func (c *ClaudeCLI) CanCode(string) bool { return true }
+
+func (c *ClaudeCLI) run(ctx context.Context, req Request, dir string, toolArgs ...string) (Response, error) {
 	f, err := os.CreateTemp("", "kanbo-prompt-*.md")
 	if err != nil {
 		return Response{}, err
@@ -65,15 +101,8 @@ func (c *ClaudeCLI) Structured(ctx context.Context, req Request) (Response, erro
 
 	args := []string{"-p", "--safe-mode", "--no-session-persistence", "--system-prompt-file", f.Name(),
 		"--json-schema", req.Schema, "--output-format", "json", "--model", req.Model}
-	if req.WebSearch {
-		// Search only: no page fetching, no files, no commands. Checked by hand against Claude Code 2.1.
-		args = append(args, "--tools", "WebSearch", "--allowedTools", "WebSearch")
-	} else {
-		args = append(args, "--tools", "")
-	}
-	cmd := exec.CommandContext(ctx, c.Bin, args...)
-	// Run outside any project so no repository files or CLAUDE.md reach the model.
-	cmd.Dir = os.TempDir()
+	cmd := exec.CommandContext(ctx, c.Bin, append(args, toolArgs...)...)
+	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(req.Input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

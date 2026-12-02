@@ -1,0 +1,207 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"kanbo/internal/llm"
+	"kanbo/internal/store"
+)
+
+// fakeCoder stands in for an agent that changes files: it writes the given files into the folder it is sent to.
+type fakeCoder struct {
+	files map[string]string
+	calls []llm.CodeRequest
+}
+
+func (f *fakeCoder) CanCode(string) bool { return true }
+
+func (f *fakeCoder) Code(_ context.Context, req llm.CodeRequest) (llm.Response, error) {
+	f.calls = append(f.calls, req)
+	for name, text := range f.files {
+		if err := os.WriteFile(filepath.Join(req.Dir, name), []byte(text), 0o644); err != nil {
+			return llm.Response{}, err
+		}
+	}
+	b, _ := json.Marshal(partReply("NOTES.md を足しました", true))
+	return llm.Response{JSON: b}, nil
+}
+
+// newRepo makes a git repository with one commit and returns its folder.
+func newRepo(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	dir := filepath.Join(t.TempDir(), "repo")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"config", "user.name", "Test"}, {"config", "user.email", "test@example.invalid"},
+		{"add", "-A"}, {"-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "first"}} {
+		if _, err := git(context.Background(), dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// codingHarness sets up one coding request about repo, answered without a plan, and an environment for it.
+func codingHarness(t *testing.T, repo string, env store.Environment, replies ...any) (*harness, *fakeCoder, store.Environment) {
+	t.Helper()
+	out := workOut("READMEの隣にメモを足す方針", "", "")
+	out["category"], out["repo"], out["title"] = "coding", repo, "メモを足す"
+	h := newHarness(t, append([]any{triageTask("メモを足す"), out}, replies...)...)
+	coder := &fakeCoder{files: map[string]string{"NOTES.md": "memo\n"}}
+	h.eng.Coder, h.eng.WorkRoot = coder, filepath.Join(t.TempDir(), "worktrees")
+	env.Name, env.Kind, env.MaxParallel, env.Enabled, env.Default = "このPC", store.EnvLocal, 1, true, true
+	saved, err := h.st.SaveEnvironment(context.Background(), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h, coder, saved
+}
+
+// A coding step that can run waits for the human, then changes files on a work branch and nowhere else.
+func TestCodingStepRunsAfterApproval(t *testing.T) {
+	repo := newRepo(t)
+	h, coder, _ := codingHarness(t, repo, store.Environment{Workdirs: []string{filepath.Dir(repo)}}, workOut("メモを足しました", "", ""))
+	ctx := context.Background()
+	h.add("リポジトリにメモを足して")
+	h.drainAll()
+
+	steps := h.steps()
+	if len(steps) != 3 || steps[1].State != store.StepApproval || len(coder.calls) != 0 {
+		t.Fatalf("the run must wait for approval: %s (coder calls: %d)", stepSummary(steps), len(coder.calls))
+	}
+	waiting, err := h.st.ListWaitingSteps(ctx)
+	if err != nil || len(waiting) != 1 || waiting[0].EnvName != "このPC" || waiting[0].WillPush || waiting[0].AllowShell {
+		t.Fatalf("waiting: %+v %v", waiting, err)
+	}
+	if err := h.st.DecideStep(ctx, steps[1].ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.DecideStep(ctx, steps[1].ID, true); !errors.Is(err, store.ErrBadState) {
+		t.Errorf("deciding twice: %v", err)
+	}
+	h.drainAll()
+
+	steps = h.steps()
+	run := steps[1]
+	branch := "kanbo/" + run.TaskID
+	if run.State != store.StepDone || run.Branch != branch || !strings.Contains(run.Diff, "NOTES.md") || !strings.Contains(run.Result, branch) {
+		t.Fatalf("run: %+v", run)
+	}
+	if len(coder.calls) != 1 || coder.calls[0].AllowShell || !strings.HasPrefix(coder.calls[0].Dir, h.eng.WorkRoot) {
+		t.Fatalf("coder calls: %+v", coder.calls)
+	}
+	// The change is on the work branch; the user's checkout is as it was and the worktree is gone.
+	if got, err := git(ctx, repo, "show", branch+":NOTES.md"); err != nil || got != "memo" {
+		t.Errorf("file on the branch: %q %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "NOTES.md")); !os.IsNotExist(err) {
+		t.Errorf("the checkout was touched: %v", err)
+	}
+	if _, err := os.Stat(coder.calls[0].Dir); !os.IsNotExist(err) {
+		t.Errorf("the worktree was left behind: %v", err)
+	}
+	if steps[2].State != store.StepDone || h.onlyTask().State == store.TaskRunning {
+		t.Errorf("the final step must have answered: %s", stepSummary(steps))
+	}
+}
+
+// Refusing a run fails that step only; the task still gets its answer.
+func TestRefusedRunFailsTheStep(t *testing.T) {
+	repo := newRepo(t)
+	h, coder, _ := codingHarness(t, repo, store.Environment{Workdirs: []string{filepath.Dir(repo)}}, workOut("見送りました", "", ""))
+	h.add("リポジトリにメモを足して")
+	h.drainAll()
+	if err := h.st.DecideStep(context.Background(), h.steps()[1].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	h.drainAll()
+	steps := h.steps()
+	if steps[1].State != store.StepFailed || steps[2].State != store.StepDone || len(coder.calls) != 0 {
+		t.Fatalf("steps: %s", stepSummary(steps))
+	}
+	if out, _ := git(context.Background(), repo, "branch", "--list", "kanbo/*"); out != "" {
+		t.Errorf("no branch should exist: %q", out)
+	}
+}
+
+// An environment set to run without asking does so for the user's own requests, but a task that contains
+// someone else's message still waits.
+func TestAutoRunOnlyForOwnRequests(t *testing.T) {
+	repo := newRepo(t)
+	env := store.Environment{Workdirs: []string{filepath.Dir(repo)}, AutoRun: true, AllowShell: true}
+	h, coder, _ := codingHarness(t, repo, env, workOut("足しました", "", ""))
+	if _, _, err := h.st.AddEvent(context.Background(), "", store.ChannelManual, store.SenderSelf, "リポジトリにメモを足して", ""); err != nil {
+		t.Fatal(err)
+	}
+	h.drainAll()
+	if s := h.steps(); s[1].State != store.StepDone || len(coder.calls) != 1 || !coder.calls[0].AllowShell {
+		t.Fatalf("own request must run at once: %s", stepSummary(s))
+	}
+
+	h2, coder2, _ := codingHarness(t, repo, env)
+	h2.add("リポジトリにメモを足して")
+	h2.drainAll()
+	if s := h2.steps(); s[1].State != store.StepApproval || len(coder2.calls) != 0 {
+		t.Fatalf("a request from someone else must wait: %s", stepSummary(s))
+	}
+}
+
+// A repository outside the environment's folders is never run in: the task is answered in writing.
+func TestRepoOutsideWorkdirsIsNotRun(t *testing.T) {
+	repo := newRepo(t)
+	h, coder, _ := codingHarness(t, repo, store.Environment{Workdirs: []string{filepath.Join(t.TempDir(), "elsewhere")}})
+	h.add("リポジトリにメモを足して")
+	h.drainAll()
+	steps := h.steps()
+	if len(steps) != 1 || steps[0].State != store.StepDone || len(coder.calls) != 0 {
+		t.Fatalf("steps: %s", stepSummary(steps))
+	}
+	if _, why := h.eng.target(context.Background(), repo, steps[0].EnvID, ""); !strings.Contains(why, "作業してよいフォルダの外") {
+		t.Errorf("why: %q", why)
+	}
+}
+
+// The work branch is pushed only for repositories the environment lists.
+func TestPushOnlyToListedRepos(t *testing.T) {
+	repo := newRepo(t)
+	ctx := context.Background()
+	remote := filepath.Join(t.TempDir(), "remote.git")
+	if out, err := exec.Command("git", "init", "-q", "--bare", remote).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if _, err := git(ctx, repo, "remote", "add", "origin", remote); err != nil {
+		t.Fatal(err)
+	}
+	env := store.Environment{Workdirs: []string{filepath.Dir(repo)}, PushRepos: []string{repo}}
+	h, _, _ := codingHarness(t, repo, env, workOut("足しました", "", ""))
+	h.add("リポジトリにメモを足して")
+	h.drainAll()
+	if w, _ := h.st.ListWaitingSteps(ctx); len(w) != 1 || !w[0].WillPush {
+		t.Fatalf("the approval must say that it pushes: %+v", w)
+	}
+	if err := h.st.DecideStep(ctx, h.steps()[1].ID, true); err != nil {
+		t.Fatal(err)
+	}
+	h.drainAll()
+	run := h.steps()[1]
+	if got, err := git(ctx, remote, "show", run.Branch+":NOTES.md"); err != nil || got != "memo" || !strings.Contains(run.Result, "push しました") {
+		t.Fatalf("pushed branch: %q %v, result: %s", got, err, run.Result)
+	}
+	if out, _ := git(ctx, remote, "branch", "--list"); strings.Contains(out, "main") || strings.Contains(out, "master") {
+		t.Errorf("only the work branch may be pushed: %q", out)
+	}
+}

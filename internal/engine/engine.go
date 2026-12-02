@@ -52,6 +52,11 @@ type Engine struct {
 	Lease       time.Duration
 	Now         func() time.Time
 	OnChange    func()
+	// Coder and WorkRoot switch on really running coding steps: the agent that changes files, and the folder
+	// the git worktrees are created in. Without them coding steps are answered in writing only.
+	Coder       llm.Coder
+	WorkRoot    string
+	CodeTimeout time.Duration
 
 	wake chan struct{}
 }
@@ -59,7 +64,7 @@ type Engine struct {
 func New(s *store.Store, p llm.Provider, triageModel, workModel string) *Engine {
 	return &Engine{
 		Store: s, LLM: p, TriageModel: triageModel, WorkModel: workModel,
-		Workers: 3, CallTimeout: 3 * time.Minute, Lease: 5 * time.Minute,
+		Workers: 3, CallTimeout: 3 * time.Minute, Lease: 5 * time.Minute, CodeTimeout: 20 * time.Minute,
 		Now: time.Now, OnChange: func() {}, wake: make(chan struct{}, 16),
 	}
 }
@@ -197,14 +202,22 @@ func (e *Engine) agent(ctx context.Context, key, fallback string) string {
 
 // call invokes the model and always records a decision trace, including failures.
 func (e *Engine) call(ctx context.Context, kind, eventID, taskID, model, system, schema string, input any, out any, webSearch bool) error {
+	return e.traced(ctx, kind, eventID, taskID, model, input, out, e.CallTimeout, func(ctx context.Context, in string) (llm.Response, error) {
+		return e.LLM.Structured(ctx, llm.Request{System: system, Input: in, Schema: schema, Model: model, WebSearch: webSearch})
+	})
+}
+
+// traced runs one model invocation with a time limit, decodes its answer into out and records the trace.
+func (e *Engine) traced(ctx context.Context, kind, eventID, taskID, model string, input any, out any, limit time.Duration,
+	invoke func(ctx context.Context, in string) (llm.Response, error)) error {
 	in, err := json.Marshal(input)
 	if err != nil {
 		return err
 	}
-	cctx, cancel := context.WithTimeout(ctx, e.CallTimeout)
+	cctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	start := time.Now()
-	resp, callErr := e.LLM.Structured(cctx, llm.Request{System: system, Input: string(in), Schema: schema, Model: model, WebSearch: webSearch})
+	resp, callErr := invoke(cctx, string(in))
 	if callErr == nil {
 		if err := json.Unmarshal(resp.JSON, out); err != nil {
 			callErr = fmt.Errorf("model output does not match the schema: %w", err)

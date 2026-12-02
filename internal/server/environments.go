@@ -18,6 +18,7 @@ func (s *Server) environmentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/rules/{id}", s.deleteRule)
 	mux.HandleFunc("POST /api/rules/{id}/move", s.moveRule)
 	mux.HandleFunc("PUT /api/steps/{id}/environment", s.setStepEnvironment)
+	mux.HandleFunc("POST /api/steps/{id}/decision", s.decideStep)
 	mux.HandleFunc("GET /api/route", s.tryRoute)
 }
 
@@ -118,6 +119,22 @@ func (s *Server) setStepEnvironment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Hub.Notify()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// decideStep is the human allowing or refusing a step that waits to run in its environment.
+func (s *Server) decideStep(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Allow bool `json:"allow"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if err := s.Store.DecideStep(r.Context(), r.PathValue("id"), in.Allow); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.changed()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

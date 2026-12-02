@@ -101,6 +101,28 @@ func (r *Registry) CanSearch(spec string) bool {
 	return ok && s.CanSearch(model)
 }
 
+// Code routes a request to change files to the backend named by the spec in req.Model.
+func (r *Registry) Code(ctx context.Context, req CodeRequest) (Response, error) {
+	if !r.CanCode(req.Model) {
+		return Response{}, fmt.Errorf("agent %q cannot change files", req.Model)
+	}
+	id, model := ParseSpec(req.Model)
+	e, _ := r.find(id)
+	req.Model = model
+	return e.backend.(Coder).Code(ctx, req)
+}
+
+// CanCode reports whether the agent named by spec can change files in a folder. Only Claude can so far.
+func (r *Registry) CanCode(spec string) bool {
+	id, model := ParseSpec(spec)
+	e, ok := r.find(id)
+	if !ok || e.backend == nil {
+		return false
+	}
+	c, ok := e.backend.(Coder)
+	return ok && c.CanCode(model)
+}
+
 // Status asks every installed CLI for its login state. It spawns processes, so call it on demand only.
 func (r *Registry) Status(ctx context.Context) []Status {
 	out := make([]Status, 0, len(r.entries))

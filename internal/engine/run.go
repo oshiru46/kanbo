@@ -1,0 +1,221 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"kanbo/internal/llm"
+	"kanbo/internal/store"
+)
+
+// Running a coding step for real: the agent works in a git worktree of the repository, on a work branch of
+// its own, and Kanbo commits what it changed there. The user's own checkout is never touched; taking the
+// branch in (merge, cherry-pick) is left to the user.
+
+//go:embed prompts/code.md
+var codePrompt string
+
+// How much of a step's diff is kept for the screen.
+const maxDiff = 60000
+
+// runTarget is where and how a coding step really runs.
+type runTarget struct {
+	env   store.Environment
+	root  string // top level of the repository
+	agent string
+}
+
+// git runs one git command in dir and returns its standard output.
+func git(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "-c", "core.quotepath=false"}, args...)...)
+	// Never wait for a password on a terminal nobody is looking at.
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if i := strings.LastIndexByte(msg, '\n'); i >= 0 {
+			msg = msg[i+1:]
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("git %s: %s", args[0], msg)
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+// inAny reports whether path lies in one of the folders. Symbolic links are resolved first, so a link
+// inside an allowed folder cannot lead out of it.
+func inAny(path string, dirs []string) bool {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	for _, d := range dirs {
+		if real, err := filepath.EvalSymlinks(d); err == nil {
+			d = real
+		}
+		if store.Under(path, d) {
+			return true
+		}
+	}
+	return false
+}
+
+// target decides whether a coding step can really run. When it cannot, why says what is missing and the
+// step is answered in writing instead, as before.
+func (e *Engine) target(ctx context.Context, repo, envID, agent string) (t runTarget, why string) {
+	switch {
+	case e.Coder == nil || e.WorkRoot == "":
+		return t, "この Kanbo では実行が有効になっていません"
+	case repo == "":
+		return t, "作業するリポジトリの場所が分かりません"
+	case envID == "":
+		return t, "実行環境が決まっていません"
+	}
+	env, err := e.Store.GetEnvironment(ctx, envID)
+	switch {
+	case err != nil:
+		return t, "実行環境が見つかりません"
+	case !env.Enabled:
+		return t, "実行環境「" + env.Name + "」は無効になっています"
+	case env.Kind != store.EnvLocal:
+		return t, "実行環境「" + env.Name + "」（WSL・リモート）での実行にはまだ対応していません"
+	case !inAny(repo, env.Workdirs):
+		return t, "リポジトリの場所が、実行環境「" + env.Name + "」の作業してよいフォルダの外です"
+	}
+	if agent == "" {
+		agent = env.Agent
+	}
+	if agent == "" {
+		agent = e.agent(ctx, store.SettingWorkAgent, e.WorkModel)
+	}
+	if !e.Coder.CanCode(agent) {
+		return t, "エージェント「" + agent + "」はファイルの変更にまだ対応していません（対応しているのは Claude です）"
+	}
+	if fi, err := os.Stat(repo); err != nil || !fi.IsDir() {
+		return t, "リポジトリの場所がこのPCに見つかりません"
+	}
+	root, err := git(ctx, repo, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return t, "その場所は git のリポジトリではありません"
+	}
+	if !inAny(root, env.Workdirs) {
+		return t, "リポジトリ全体が、実行環境「" + env.Name + "」の作業してよいフォルダの外にあります"
+	}
+	return runTarget{env: env, root: filepath.FromSlash(root), agent: agent}, ""
+}
+
+// run lets the agent work on the step in a worktree and records the outcome on the step.
+// Problems with the repository fail the step with a readable reason; only a failed agent call is returned
+// as an error, so that the job is retried.
+func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any) error {
+	// The cleanup must happen even when Kanbo is shutting down.
+	bg := context.WithoutCancel(ctx)
+	fail := func(msg string) error {
+		_, err := e.Store.FinishStep(bg, st.ID, store.StepFailed, "", msg)
+		return err
+	}
+	if err := e.Store.ExtendStepJob(ctx, st.ID, e.Now().Add(e.CodeTimeout+2*time.Minute)); err != nil {
+		return err
+	}
+	// One work branch per task: its steps never run at once (they share the repository as a resource), so
+	// each one builds on what the earlier ones committed.
+	branch, wt := "kanbo/"+st.TaskID, filepath.Join(e.WorkRoot, st.ID)
+	_, verr := git(ctx, t.root, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	existed := verr == nil
+	os.RemoveAll(wt) // left behind by an attempt that was cut short
+	git(ctx, t.root, "worktree", "prune")
+	add := []string{"worktree", "add", "-b", branch, wt, "HEAD"}
+	if existed {
+		add = []string{"worktree", "add", wt, branch}
+	}
+	if _, err := git(ctx, t.root, add...); err != nil {
+		return fail("作業用のフォルダを用意できませんでした（" + err.Error() + "）")
+	}
+	before, err := git(ctx, wt, "rev-parse", "HEAD")
+	keep := false // keep the worktree: it holds changes that could not be committed
+	defer func() {
+		if keep {
+			return
+		}
+		if _, err := git(bg, t.root, "worktree", "remove", "--force", wt); err != nil {
+			slog.Warn("remove worktree", "dir", wt, "err", err)
+		}
+		os.RemoveAll(wt)
+		if after, err := git(bg, t.root, "rev-parse", "refs/heads/"+branch); !existed && err == nil && after == before {
+			git(bg, t.root, "branch", "-D", branch) // nothing was committed: do not leave an empty branch
+		}
+	}()
+	if err != nil {
+		return fail("作業用のフォルダを確認できませんでした（" + err.Error() + "）")
+	}
+
+	var out struct {
+		Result        string `json:"result"`
+		Succeeded     bool   `json:"succeeded"`
+		FailureReason string `json:"failure_reason"`
+	}
+	err = e.traced(ctx, "run", "", st.TaskID, t.agent, input, &out, e.CodeTimeout, func(ctx context.Context, in string) (llm.Response, error) {
+		return e.Coder.Code(ctx, llm.CodeRequest{Request: llm.Request{System: codePrompt, Input: in, Schema: partSchema, Model: t.agent},
+			Dir: wt, AllowShell: t.env.AllowShell})
+	})
+	if err != nil {
+		return err
+	}
+
+	// Commit whatever was changed, also when the agent says it did not reach the goal: nothing is lost.
+	// The commit is not signed and runs no hooks; both belong to the user taking the branch in.
+	note := "ファイルの変更はありませんでした。"
+	if _, err := git(bg, wt, "add", "-A"); err != nil {
+		keep = true
+		return fail("変更を記録できませんでした（" + err.Error() + "）。変更は " + wt + " に残しています")
+	}
+	if dirty, _ := git(bg, wt, "status", "--porcelain"); dirty != "" {
+		if _, err := git(bg, wt, "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", st.Title+"\n\nKanbo step "+st.ID); err != nil {
+			keep = true
+			return fail("変更をコミットできませんでした（" + err.Error() + "）。変更は " + wt + " に残しています")
+		}
+	}
+	if after, _ := git(bg, wt, "rev-parse", "HEAD"); after != before {
+		stat, _ := git(bg, wt, "diff", "--stat", before, after)
+		diff, _ := git(bg, wt, "diff", before, after)
+		if err := e.Store.SaveStepRun(bg, st.ID, branch, truncate(diff, maxDiff)); err != nil {
+			return err
+		}
+		note = "変更をブランチ " + branch + " にコミットしました（" + t.root + "）。\n" + stat
+		if inAny(t.root, t.env.PushRepos) {
+			pctx, cancel := context.WithTimeout(bg, 2*time.Minute)
+			if _, err := git(pctx, wt, "push", "-u", "origin", branch); err != nil {
+				note += "\npush はできませんでした（" + err.Error() + "）。"
+			} else {
+				note += "\norigin に push しました。"
+			}
+			cancel()
+		}
+	}
+
+	state, reason := store.StepDone, ""
+	if !out.Succeeded {
+		state, reason = store.StepFailed, strings.TrimSpace(out.FailureReason)
+		if reason == "" {
+			reason = "このステップは目的を達成できませんでした"
+		}
+	}
+	_, err = e.Store.FinishStep(bg, st.ID, state, strings.TrimSpace(out.Result)+"\n\n"+note, reason)
+	return err
+}
+
+// needsApproval reports whether a run must wait for the human. An environment can be set to run without
+// asking, but only for requests the user wrote themselves: text from someone else could steer the changes.
+func needsApproval(env store.Environment, st store.Step, sources []store.Event) bool {
+	return !st.Approved && !(env.AutoRun && selfEntered(sources))
+}
