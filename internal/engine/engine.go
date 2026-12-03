@@ -57,6 +57,8 @@ type Engine struct {
 	Coder       llm.Coder
 	WorkRoot    string
 	CodeTimeout time.Duration
+	// BaseURL is where this Kanbo is reached; commands run after a merge get it as KANBO_URL.
+	BaseURL string
 
 	wake chan struct{}
 }

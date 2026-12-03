@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"time"
@@ -28,10 +29,59 @@ func main() {
 	workAgent := flag.String("work-agent", "claude:sonnet", `default agent for research and drafting, as "provider" or "provider:model"`)
 	flag.Parse()
 
-	if err := run(*port, *dbPath, *triageAgent, *workAgent); err != nil {
-		slog.Error("fatal", "err", err)
-		os.Exit(1)
+	notice := ""
+	for {
+		restart, err := run(*port, *dbPath, *triageAgent, *workAgent, notice)
+		if err != nil {
+			slog.Error("fatal", "err", err)
+			os.Exit(1)
+		}
+		if !restart || handOver(*port) {
+			return
+		}
+		// The new build did not come up. This process still holds the code that worked: serve again.
+		slog.Error("the new build did not start; going on with the running one")
+		notice = "新しいビルドが起動しなかったため、これまでのビルドで動き続けています。"
 	}
+}
+
+// handOver starts Kanbo again from its executable, which by now is a new build, and reports whether that
+// one is serving. It is called with this process no longer listening; on failure nothing of the new one is
+// left running.
+func handOver(port string) bool {
+	exe, err := os.Executable()
+	if err != nil {
+		slog.Error("restart", "err", err)
+		return false
+	}
+	cmd := exec.Command(exe, os.Args[1:]...)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
+		slog.Error("restart", "err", err)
+		return false
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	client := &http.Client{Timeout: 2 * time.Second}
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+		select {
+		case err := <-exited:
+			slog.Error("restart: the new build exited", "err", err)
+			return false
+		case <-time.After(300 * time.Millisecond):
+		}
+		if resp, err := client.Get("http://127.0.0.1:" + port + "/api/state"); err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				slog.Info("handed over to the new build", "pid", cmd.Process.Pid)
+				return true
+			}
+		}
+	}
+	slog.Error("restart: the new build did not answer in time")
+	cmd.Process.Kill()
+	<-exited
+	return false
 }
 
 // newRegistry registers every supported agent CLI. A CLI that is not installed is still listed,
@@ -52,19 +102,21 @@ func newRegistry() *llm.Registry {
 	return reg
 }
 
-func run(port, dbPath, triageAgent, workAgent string) error {
+// run serves until Kanbo is stopped (restart false) or asked to start again from its executable (restart
+// true, with everything shut down and the port free). notice, when set, is shown to the user once.
+func run(port, dbPath, triageAgent, workAgent, notice string) (restart bool, err error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
-		return err
+		return false, err
 	}
 	st, err := store.Open(dbPath)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer st.Close()
 
 	reg := newRegistry()
 	if reg.Installed() == 0 {
-		return errors.New("no agent CLI found: install the Claude CLI or the Codex CLI and make sure it is on PATH")
+		return false, errors.New("no agent CLI found: install the Claude CLI or the Codex CLI and make sure it is on PATH")
 	}
 	for _, spec := range []string{triageAgent, workAgent} {
 		if err := reg.Validate(spec); err != nil {
@@ -78,7 +130,7 @@ func run(port, dbPath, triageAgent, workAgent string) error {
 		envAgent = "claude:sonnet"
 	}
 	if created, err := st.EnsureDefaultEnvironment(context.Background(), "このPC（ローカル）", envAgent); err != nil {
-		return err
+		return false, err
 	} else if created {
 		slog.Info("registered this machine as the default execution environment", "agent", envAgent)
 	}
@@ -92,9 +144,9 @@ func run(port, dbPath, triageAgent, workAgent string) error {
 	// Coding steps run in git worktrees kept next to the database.
 	dataDir, err := filepath.Abs(filepath.Dir(dbPath))
 	if err != nil {
-		return err
+		return false, err
 	}
-	eng.Coder, eng.WorkRoot = reg, filepath.Join(dataDir, "worktrees")
+	eng.Coder, eng.WorkRoot, eng.BaseURL = reg, filepath.Join(dataDir, "worktrees"), "http://127.0.0.1:"+port
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
@@ -112,6 +164,11 @@ func run(port, dbPath, triageAgent, workAgent string) error {
 		rem := &notify.Reminder{Store: st, Notifier: toast, BaseURL: "http://127.0.0.1:" + port, Now: time.Now}
 		// A change may be a new question: look at once instead of waiting for the next minute.
 		eng.OnChange = func() { hub.Notify(); rem.Wake() }
+		if notice != "" {
+			if err := toast.Notify(ctx, "Kanbo：再起動できませんでした", notice, "http://127.0.0.1:"+port); err != nil {
+				slog.Warn("notify", "err", err)
+			}
+		}
 		go func() {
 			defer close(reminderDone)
 			rem.Run(ctx)
@@ -121,14 +178,22 @@ func run(port, dbPath, triageAgent, workAgent string) error {
 	// Loopback only: there is no authentication yet, so the server must not be reachable from the network.
 	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", port))
 	if err != nil {
-		return err
+		return false, err
+	}
+	// A restart is asked for by the command that just built a new Kanbo; it is carried out below.
+	restartAsked := make(chan struct{}, 1)
+	askRestart := func() {
+		select {
+		case restartAsked <- struct{}{}:
+		default:
+		}
 	}
 	var categories []server.Category
 	for _, c := range engine.Categories {
 		categories = append(categories, server.Category{Key: c.Key, Label: c.Label})
 	}
 	srv := &http.Server{
-		Handler: (&server.Server{Store: st, Hub: hub, Wake: eng.Wake, UI: web.FS(), Port: port, Branches: eng,
+		Handler: (&server.Server{Store: st, Hub: hub, Wake: eng.Wake, UI: web.FS(), Port: port, Branches: eng, Restart: askRestart,
 			Agents: reg, DefaultTriage: triageAgent, DefaultWork: workAgent, Categories: categories, Notifier: notifier}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -139,10 +204,23 @@ func run(port, dbPath, triageAgent, workAgent string) error {
 
 	select {
 	case err := <-serveErr:
-		return err
+		return false, err
 	case <-ctx.Done():
+	case <-restartAsked:
+		// Work that is running is not cut off: the request usually comes from inside a step.
+		slog.Info("restart requested; waiting until no job is running")
+		for idle := false; !idle && ctx.Err() == nil; {
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+				n, err := st.RunningJobs(ctx)
+				idle = err == nil && n == 0
+			}
+		}
+		restart = ctx.Err() == nil
+		stop()
 	}
-	slog.Info("shutting down")
+	slog.Info("shutting down", "restart", restart)
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
@@ -151,5 +229,5 @@ func run(port, dbPath, triageAgent, workAgent string) error {
 	srv.Close() // SSE connections never go idle; close them
 	<-workerDone
 	<-reminderDone
-	return nil
+	return restart, nil
 }

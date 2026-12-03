@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -64,7 +65,8 @@ func commandShell() string {
 }
 
 // runCommand runs one command line in dir and returns what it printed and how it ended.
-func runCommand(ctx context.Context, dir, command string) (output string, exitCode int) {
+// env are extra environment variables, as NAME=value.
+func runCommand(ctx context.Context, dir, command string, env ...string) (output string, exitCode int) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
@@ -73,7 +75,7 @@ func runCommand(ctx context.Context, dir, command string) (output string, exitCo
 		cmd = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
 			"[Console]::OutputEncoding=[Text.Encoding]::UTF8\n"+command+"\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }")
 	}
-	cmd.Dir = dir
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), env...)
 	cmd.WaitDelay = 5 * time.Second // do not hang on a child that keeps the output open
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out

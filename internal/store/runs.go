@@ -114,6 +114,13 @@ func (s *Store) ExtendStepJob(ctx context.Context, stepID string, until time.Tim
 	return err
 }
 
+// RunningJobs counts the jobs being worked on right now.
+func (s *Store) RunningJobs(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM jobs WHERE state='running'").Scan(&n)
+	return n, err
+}
+
 // WaitingStep is a step waiting for the human to allow its run, with what is needed to decide.
 type WaitingStep struct {
 	Step

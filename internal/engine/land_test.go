@@ -163,3 +163,42 @@ func TestManualMerge(t *testing.T) {
 		t.Errorf("landed: %q", got)
 	}
 }
+
+// After work was taken in, the environment's command for that repository runs there; its failure is told
+// but does not undo the merge.
+func TestCommandAfterMerge(t *testing.T) {
+	var where string
+	env := store.Environment{}
+	h, repo, run := landingWith(t, &env, func(repo string) []store.MergeCommand {
+		where = repo
+		return []store.MergeCommand{{Repo: filepath.Join(repo, "..", "elsewhere"), Command: "exit 9"}, {Repo: filepath.Dir(repo), Command: "git tag deployed"}}
+	})
+	if got := mustGit(t, repo, "tag", "--list", "deployed"); got != "deployed" || run.Landed != store.LandMerged || !strings.Contains(run.LandNote, "を実行しました") {
+		t.Fatalf("tag %q in %s, landed %q (%s)", got, where, run.Landed, run.LandNote)
+	}
+	if in := h.llm.calls[len(h.llm.calls)-1].Input; !strings.Contains(in, "git tag deployed") {
+		t.Errorf("the answer must be told about the command: %s", in)
+	}
+
+	_, repo, run = landingWith(t, &store.Environment{}, func(repo string) []store.MergeCommand {
+		return []store.MergeCommand{{Repo: repo, Command: "exit 9"}}
+	})
+	if _, err := os.Stat(filepath.Join(repo, "NOTES.md")); err != nil || run.Landed != store.LandMerged || !strings.Contains(run.LandNote, "失敗しました（終了コード 9）") {
+		t.Fatalf("stat: %v, landed %q (%s)", err, run.Landed, run.LandNote)
+	}
+}
+
+// landingWith is landing for an environment whose commands after a merge depend on where the repository is.
+func landingWith(t *testing.T, env *store.Environment, commands func(repo string) []store.MergeCommand) (*harness, string, store.Step) {
+	t.Helper()
+	repo := newRepo(t)
+	env.Workdirs, env.AutoRun, env.AfterMerge = []string{filepath.Dir(repo)}, true, commands(repo)
+	h, _, _ := codingHarness(t, repo, *env, workOut("終わりました", "", ""))
+	h.addSelf("リポジトリにメモを足して")
+	h.drainAll()
+	steps := h.steps()
+	if len(steps) != 3 || steps[1].Branch == "" || steps[2].State != store.StepDone {
+		t.Fatalf("steps: %s", stepSummary(steps))
+	}
+	return h, repo, steps[1]
+}

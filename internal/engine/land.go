@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -171,7 +173,7 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 		}
 		switch {
 		case err == nil:
-			err = e.Store.SetLanding(ctx, taskID, g.ids, store.LandMerged, into+" に取り込みました", "変更を取り込みました："+into+" ← "+g.branch)
+			err = e.Store.SetLanding(ctx, taskID, g.ids, store.LandMerged, into+" に取り込みました"+e.afterMerge(ctx, g, into), "変更を取り込みました："+into+" ← "+g.branch)
 		case errors.Is(err, errGone):
 			err = e.Store.SetLanding(ctx, taskID, g.ids, store.LandGone, errGone.Error(), "")
 		default:
@@ -185,6 +187,35 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 		}
 	}
 	return first
+}
+
+// afterMerge runs the command the environment has for this repository, now that the work is in, and says
+// in words how that went. A failing command does not undo the merge.
+func (e *Engine) afterMerge(ctx context.Context, g branchGroup, into string) string {
+	env, err := e.Store.GetEnvironment(ctx, g.envID)
+	if err != nil {
+		return ""
+	}
+	command := ""
+	for _, c := range env.AfterMerge {
+		if inAny(g.root, []string{c.Repo}) {
+			command = c.Command
+			break
+		}
+	}
+	if command == "" {
+		return ""
+	}
+	// The command is about the files in the folder: they changed only if the branch is the one checked out.
+	if cur, _ := git(ctx, g.root, "symbolic-ref", "--quiet", "--short", "HEAD"); cur != into {
+		return "。取り込み後のコマンドは実行していません（リポジトリは別のブランチを開いています）"
+	}
+	output, code := runCommand(ctx, g.root, command, "KANBO_URL="+e.BaseURL)
+	if code != 0 {
+		slog.Warn("command after merge failed", "repo", g.root, "exit", code, "output", output)
+		return "。取り込み後のコマンド（" + command + "）は失敗しました（終了コード " + strconv.Itoa(code) + "）：" + lastLines(output, 8)
+	}
+	return "。取り込み後のコマンド（" + command + "）を実行しました"
 }
 
 // Land is the human asking for the task's finished work to be taken in.

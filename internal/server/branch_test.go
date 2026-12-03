@@ -59,3 +59,21 @@ func TestSettleBranch(t *testing.T) {
 		t.Errorf("no engine: %d, want 400", w.Code)
 	}
 }
+
+// A restart is only asked for; it is carried out by the program around the server.
+func TestRestartEndpoint(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	asked := 0
+	h := (&Server{Store: st, Hub: NewHub(), Wake: func() {}, UI: fstest.MapFS{"index.html": {Data: []byte("ui")}}, Port: "8787", Restart: func() { asked++ }}).Handler()
+	if w := do(h, "POST", "/api/restart", `{}`, jsonCT); w.Code != http.StatusOK || asked != 1 {
+		t.Fatalf("restart: %d %s (asked %d)", w.Code, w.Body.String(), asked)
+	}
+	_, plain := newTestServer(t)
+	if w := do(plain, "POST", "/api/restart", `{}`, jsonCT); w.Code != http.StatusBadRequest {
+		t.Errorf("without a restart function: %d, want 400", w.Code)
+	}
+}

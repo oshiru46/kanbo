@@ -292,7 +292,11 @@ func (e *Engine) step(ctx context.Context, stepID string) error {
 	}
 
 	if st.Kind == store.StepFinal {
-		// Every part is over: take the finished work in, so that the human does not have to.
+		// Every part is over: take the finished work in, so that the human does not have to. A command run
+		// after the merge (a build, say) takes its time, and this step must not be picked up twice meanwhile.
+		if err := e.Store.ExtendStepJob(ctx, st.ID, e.Now().Add(opTimeout+5*time.Minute)); err != nil {
+			return err
+		}
 		landed, err := e.landFinished(ctx, st.TaskID, steps)
 		if err != nil {
 			return err

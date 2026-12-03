@@ -70,6 +70,8 @@ type Server struct {
 	Notifier notify.Notifier
 	// Branches takes in or throws away the work a task left on its branch; nil where steps are not run.
 	Branches Branches
+	// Restart asks Kanbo to start again from its executable once no work is running; nil where it cannot.
+	Restart func()
 	// Categories are the kinds of work a step can have, for the graph's filter.
 	Categories []Category
 	// Port the server listens on; used to reject requests addressed to any other host.
@@ -92,6 +94,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/graph", s.graph)
 	s.environmentRoutes(mux)
 	s.memoryRoutes(mux)
+	mux.HandleFunc("POST /api/restart", s.restart)
 	mux.HandleFunc("GET /api/agents", s.agents)
 	mux.HandleFunc("PUT /api/settings", s.saveSettings)
 	mux.HandleFunc("POST /api/notifications/test", s.testNotification)
@@ -163,6 +166,21 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 		return false
 	}
 	return true
+}
+
+// restart is how a new build is put into service: the command run after merging Kanbo's own repository
+// calls it. The answer comes at once; the restart waits until no job is running.
+func (s *Server) restart(w http.ResponseWriter, r *http.Request) {
+	var in struct{}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if s.Restart == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "restart is not available"})
+		return
+	}
+	s.Restart()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) changed() {
