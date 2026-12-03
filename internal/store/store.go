@@ -197,6 +197,16 @@ CREATE TABLE IF NOT EXISTS step_ops (
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS step_ops_step ON step_ops(step_id, id);
+CREATE TABLE IF NOT EXISTS step_questions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  step_id TEXT NOT NULL,
+  question TEXT NOT NULL,
+  options TEXT NOT NULL DEFAULT '[]',
+  answer TEXT NOT NULL DEFAULT '',
+  answered INTEGER NOT NULL DEFAULT 0,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS step_questions_step ON step_questions(step_id, id);
 CREATE TABLE IF NOT EXISTS memories (
   id TEXT PRIMARY KEY,
   text TEXT NOT NULL,
@@ -246,6 +256,11 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"steps", "change", "TEXT NOT NULL DEFAULT ''"},
 	{"environments", "host_work", "INTEGER NOT NULL DEFAULT 0"},
 	{"environments", "herdr", "INTEGER NOT NULL DEFAULT 0"},
+	{"environments", "step_minutes", "INTEGER NOT NULL DEFAULT 0"},
+	{"environments", "guide_repos", "TEXT NOT NULL DEFAULT ''"},
+	{"environments", "allow_web", "INTEGER NOT NULL DEFAULT 0"},
+	{"steps", "notes", "TEXT NOT NULL DEFAULT ''"},
+	{"steps", "resumes", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 func migrate(db *sql.DB) error {

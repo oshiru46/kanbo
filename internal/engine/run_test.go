@@ -25,17 +25,22 @@ type fakeCoder struct {
 	// asks are the commands the agent asks Kanbo to run, per call; later is what it writes once it goes on.
 	asks  [][]askedCommand
 	later map[string]string
+	// extra is added to what the agent answers, per call: a question, notes.
+	extra []m
+	// hang makes the agent work until its time is up, on the calls named.
+	hang map[int]bool
 }
 
 func (f *fakeCoder) CanCode(string) bool { return true }
 
-func (f *fakeCoder) Code(_ context.Context, req llm.CodeRequest) (llm.Response, error) {
+func (f *fakeCoder) Code(ctx context.Context, req llm.CodeRequest) (llm.Response, error) {
 	f.calls = append(f.calls, req)
 	files := f.files
 	if len(f.calls) > 1 && f.later != nil {
 		files = f.later
 	}
 	for name, text := range files {
+		os.MkdirAll(filepath.Dir(filepath.Join(req.Dir, name)), 0o755)
 		if err := os.WriteFile(filepath.Join(req.Dir, name), []byte(text), 0o644); err != nil {
 			return llm.Response{}, err
 		}
@@ -46,7 +51,16 @@ func (f *fakeCoder) Code(_ context.Context, req llm.CodeRequest) (llm.Response, 
 	if f.during != nil {
 		f.during()
 	}
+	if f.hang[len(f.calls)-1] {
+		<-ctx.Done()
+		return llm.Response{}, ctx.Err()
+	}
 	reply := partReply("NOTES.md を足しました", !f.fail)
+	if n := len(f.calls) - 1; n < len(f.extra) {
+		for k, v := range f.extra[n] {
+			reply[k] = v
+		}
+	}
 	if n := len(f.calls) - 1; n < len(f.asks) {
 		reply["commands"] = f.asks[n]
 	}

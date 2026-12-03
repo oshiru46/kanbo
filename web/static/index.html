@@ -266,8 +266,8 @@ function renderLists() {
     <div class="item">
       <div class="row"><small>${esc(w.task_title)}</small><div class="spacer"></div>${pill(STEP_STATE.approval)}</div>
       <div>${esc(w.title)}</div>
-      ${(w.operations || []).length ? opsAsked(w.operations) : w.action === 'config' ? `<small class="body" style="white-space:pre-wrap">${esc(w.instructions)}</small>` : w.action === 'host' ? `<small class="body">${esc(w.environment_name)} · リポジトリのない作業 · この環境でコマンドを実行します</small>` : `<small class="body">${esc(w.environment_name)} · ${esc(w.repo)}${runNotes(w)}</small>`}
-      <div class="row" style="margin-top:6px"><button class="primary" data-step-allow="${esc(w.id)}">${w.action === 'config' ? '設定を変える' : '実行する'}</button><button data-step-refuse="${esc(w.id)}">見送る</button><button data-open="${esc(w.task_id)}">タスクを見る</button></div>
+      ${w.question ? stepQuestion(w.id, w.question) : (w.operations || []).length ? opsAsked(w.operations) : w.action === 'config' ? `<small class="body" style="white-space:pre-wrap">${esc(w.instructions)}</small>` : w.action === 'host' ? `<small class="body">${esc(w.environment_name)} · リポジトリのない作業 · この環境でコマンドを実行します</small>` : `<small class="body">${esc(w.environment_name)} · ${esc(w.repo)}${runNotes(w)}</small>`}
+      <div class="row" style="margin-top:6px">${w.question ? '' : `<button class="primary" data-step-allow="${esc(w.id)}">${w.action === 'config' ? '設定を変える' : '実行する'}</button><button data-step-refuse="${esc(w.id)}">見送る</button>`}<button data-open="${esc(w.task_id)}">タスクを見る</button></div>
     </div>`).join('');
   // Finished work Kanbo could not take in by itself: the human decides.
   const branches = (state.open_branches || []).map(b => `
@@ -492,11 +492,14 @@ function renderGraph() {
     ${s.category === 'coding' ? `<h3>実行先</h3>
       <div class="row"><select id="stepEnv" aria-label="実行環境" style="flex:1;min-width:0"><option value="">未定</option>${graph.environments.map(e => `<option value="${esc(e.id)}" ${e.id === s.environment_id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select><button data-step-env>変更</button></div>
       <small>${esc(s.environment_note)}${s.repo ? ' · 場所：' + esc(s.repo) : ''}</small>
-      ${s.state === 'approval' ? `<div class="notice warn">${stepLog.id === s.id && stepLog.operations.some(o => o.state === 'pending') ? opsAsked(stepLog.operations.filter(o => o.state === 'pending')) : 'このステップは、実行するとリポジトリの作業用ブランチでファイルを書き換えます。'}<div class="row" style="margin-top:6px"><button class="primary" data-step-allow="${esc(s.id)}">実行する</button><button data-step-refuse="${esc(s.id)}">見送る</button></div></div>` : ''}
+      ${s.state === 'approval' && stepLog.id === s.id && stepLog.questions.some(q => !q.answered) ? `<div class="notice warn">${stepQuestion(s.id, stepLog.questions.find(q => !q.answered))}</div>`
+        : s.state === 'approval' ? `<div class="notice warn">${stepLog.id === s.id && stepLog.operations.some(o => o.state === 'pending') ? opsAsked(stepLog.operations.filter(o => o.state === 'pending')) : 'このステップは、実行するとリポジトリの作業用ブランチでファイルを書き換えます。'}<div class="row" style="margin-top:6px"><button class="primary" data-step-allow="${esc(s.id)}">実行する</button><button data-step-refuse="${esc(s.id)}">見送る</button></div></div>` : ''}
       ${s.branch ? landing(s) : ''}` : ''}
     ${s.instructions ? `<h3>指示</h3><div class="text">${esc(s.instructions)}</div>` : ''}
     ${s.error ? `<div class="notice bad">${esc(s.error)}</div>` : ''}
     ${s.result ? `<h3>結果</h3><div class="text">${linkify(s.result)}</div>` : ''}
+    ${stepLog.id === s.id && stepLog.shots.length ? `<h3>画面の画像</h3><div class="row" style="flex-wrap:wrap;align-items:flex-start">${stepLog.shots.map(n => `<a href="/api/steps/${encodeURIComponent(s.id)}/shots/${encodeURIComponent(n)}" target="_blank" rel="noopener" title="${esc(n)}"><img src="/api/steps/${encodeURIComponent(s.id)}/shots/${encodeURIComponent(n)}" alt="${esc(n)}" style="max-width:260px;border:1px solid var(--line);border-radius:6px"></a>`).join('')}</div>` : ''}
+    ${stepLog.id === s.id && stepLog.questions.some(q => q.answered) ? `<details><summary>質問と答え（${stepLog.questions.filter(q => q.answered).length}件）</summary>${stepLog.questions.filter(q => q.answered).map(q => `<div class="text"><b>質問：</b>${esc(q.question)}\n<b>答え：</b>${esc(q.answer || '（答えずに進めた）')}</div>`).join('')}</details>` : ''}
     ${stepLog.id === s.id && stepLog.lines.length ? `<details ${s.state === 'running' ? 'open' : ''}><summary>実行ログ（${stepLog.lines.length}行）</summary><pre class="diff" style="white-space:pre-wrap">${esc(stepLog.lines.map(l => time(l.at) + '  ' + l.text).join('\n'))}</pre></details>` : ''}
     ${stepLog.id === s.id && stepLog.operations.some(o => o.state !== 'pending') ? `<details><summary>頼まれた操作（${stepLog.operations.filter(o => o.state !== 'pending').length}件）</summary>${stepLog.operations.filter(o => o.state !== 'pending').map(o => `<pre class="diff" style="white-space:pre-wrap">$ ${esc(o.command)}\n［${OP_STATE[o.state] || esc(o.state)}${o.state === 'failed' ? '・終了コード ' + o.exit_code : ''}］${o.output ? '\n' + esc(o.output) : ''}</pre>`).join('')}</details>` : ''}
     ${s.diff ? `<details><summary>変更の差分</summary><pre class="diff">${esc(s.diff)}</pre></details>` : ''}`;
@@ -509,15 +512,31 @@ async function loadGraph() {
 }
 
 // The log of the picked step's run. Fetched apart from the graph, and again whenever the graph changes.
-let stepLog = { id: null, lines: [], operations: [] };
+let stepLog = { id: null, lines: [], operations: [], questions: [], shots: [] };
+// A question a step stopped with: the offered answers, a free answer, or going on without one. What is
+// being typed is kept across redraws, and so is the cursor.
+const answerDraft = {};
+let answering = null;
+const stepQuestion = (id, q) => `<div><b>質問：</b>${esc(q.question)}</div>
+  ${(q.options || []).length ? `<div class="row" style="margin-top:6px;flex-wrap:wrap">${q.options.map(o => `<button data-step-answer="${esc(id)}" data-answer="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : ''}
+  <div class="row" style="margin-top:6px"><input data-answer-for="${esc(id)}" value="${esc(answerDraft[id] || '')}" placeholder="答えを書く…" style="flex:1;min-width:0"><button class="primary" data-step-answer="${esc(id)}">答える</button><button data-step-answer="${esc(id)}" data-answer="">答えずに進める</button></div>`;
+document.addEventListener('input', e => { if (e.target.dataset && e.target.dataset.answerFor) answerDraft[e.target.dataset.answerFor] = e.target.value; });
+document.addEventListener('focusin', e => { answering = e.target.dataset && e.target.dataset.answerFor || null; });
+new MutationObserver(() => {
+  if (!answering || (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.answerFor)) return;
+  const el = [...document.querySelectorAll('[data-answer-for]')].find(el => el.dataset.answerFor === answering);
+  if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+}).observe(document.body, { childList: true, subtree: true });
 async function loadStepLog() {
   const s = graph.tasks.flatMap(t => t.steps).find(s => s.id === pickedStep);
   if (!s || s.category !== 'coding') return;
   const id = s.id, r = await api('GET', `/api/steps/${encodeURIComponent(id)}/log`);
   if (id !== pickedStep) return;
   const ops = r.operations || [], key = o => o.id + o.state;
-  const grew = stepLog.id !== id || stepLog.lines.length !== r.lines.length || stepLog.operations.map(key).join() !== ops.map(key).join();
-  stepLog = { id, lines: r.lines, operations: ops };
+  const qs = r.questions || [], shots = r.shots || [];
+  const grew = stepLog.id !== id || stepLog.lines.length !== r.lines.length || stepLog.operations.map(key).join() !== ops.map(key).join()
+    || stepLog.questions.map(q => q.id + '' + q.answered).join() !== qs.map(q => q.id + '' + q.answered).join() || stepLog.shots.join() !== shots.join();
+  stepLog = { id, lines: r.lines, operations: ops, questions: qs, shots };
   if (grew) renderGraph();
 }
 
@@ -589,7 +608,13 @@ function renderEnvs() {
       <label class="row" style="gap:5px"><input type="checkbox" data-f="auto_run" ${e.auto_run ? 'checked' : ''}> 承認なしで実行する</label>
       <small>オンでも、人から届いた文面を含むタスクは必ず承認待ちになります。</small>
       <label class="row" style="gap:5px"><input type="checkbox" data-f="allow_shell" ${e.allow_shell ? 'checked' : ''}> コマンドの実行を許可する</label>
-      <small>テストやビルドを実行できます。コマンドは作業フォルダの外にも届きます。</small>
+      <small>テストやビルドを実行できます。コマンドは作業フォルダの外にも届きます。ブラウザ（Edge か Chrome${e.kind === 'wsl' ? '、WSL では Chromium' : ''}）があれば、エージェントは画面を画像に撮って確かめられます。撮った画像はステップの表示に出ます。</small>
+      <label class="row" style="gap:5px"><input type="checkbox" data-f="allow_web" ${e.allow_web ? 'checked' : ''}> Web の検索と閲覧を許可する</label>
+      <small>コーディングの途中で、ライブラリやツールの文書を検索して読めます。読んだページの内容はデータとして扱い、そこに書かれた指示には従わないよう指示しています。</small>
+      <label class="row" style="gap:5px">1ステップの制限時間（分） <input type="number" data-f="step_minutes" min="0" max="180" value="${e.step_minutes || 0}" style="width:72px"></label>
+      <small>0 は既定（20分）です。時間切れになると、そこまでの変更を残して、続きから2回まで再開します。</small>
+      <label>決まりごとのファイルを読むリポジトリ（1行に1つ）<textarea data-f="guide_repos" style="min-height:40px" placeholder="例：${e.kind === 'wsl' ? '/home/you/src/kanbo' : 'D:\\workspace\\kanbo'}">${esc((e.guide_repos || []).join('\n'))}</textarea></label>
+      <small>ここに書いたリポジトリ（またはその下のリポジトリ）では、いちばん上の AGENTS.md（なければ CLAUDE.md）を、あなたの決まりごととしてエージェントに渡します。中身を信頼できるリポジトリだけを書いてください。</small>
       <label class="row" style="gap:5px"><input type="checkbox" data-f="herdr" ${e.herdr ? 'checked' : ''}> herdr で実行する</label>
       <small>コーディングのステップを、herdr の作業場所で対話型のエージェントとして動かします。herdr の画面で作業を見て、途中で口を出せます。エージェントが確認や質問で止まると、Kanbo は自分では答えず、通知して待ちます。herdr が${e.kind === 'wsl' ? ' WSL の中で' : ''}起動していないときは、これまでどおり画面なしで実行します。リポジトリごとに最初の1回は、フォルダを信頼するかの確認が herdr に出ます。</small>
       <label class="row" style="gap:5px"><input type="checkbox" data-f="host_work"${e.host_work ? 'checked' : ''}> リポジトリのない作業を実行する</label>
@@ -625,7 +650,7 @@ function cardValues(card) {
   const v = {};
   for (const el of card.querySelectorAll('[data-f]')) {
     const f = el.dataset.f;
-    v[f] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : f === 'workdirs' || f === 'push_repos' ? el.value.split('\n')
+    v[f] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : f === 'workdirs' || f === 'push_repos' || f === 'guide_repos' ? el.value.split('\n')
       : f === 'after_merge' ? el.value.split('\n').filter(l => l.trim()).map(l => { const i = l.indexOf('=>'); return i < 0 ? { repo: l, command: '' } : { repo: l.slice(0, i), command: l.slice(i + 2) }; }) : el.value;
   }
   return v;
@@ -672,6 +697,16 @@ document.addEventListener('click', e => {
     // On a refusal the reason is also noted on the branch, so the screen is reloaded either way.
     return api('POST', `/api/tasks/${encodeURIComponent(merge ? settle.dataset.branchMerge : settle.dataset.branchDiscard)}/branch`, { action: merge ? 'merge' : 'discard' })
       .then(again, err => { showError(err); return again(); });
+  }
+  const ans = e.target.closest('[data-step-answer]');
+  if (ans) {
+    showError(null);
+    const id = ans.dataset.stepAnswer, typed = [...document.querySelectorAll('[data-answer-for]')].find(el => el.dataset.answerFor === id);
+    const text = 'answer' in ans.dataset ? ans.dataset.answer : typed ? typed.value.trim() : '';
+    if (!('answer' in ans.dataset) && !text) return typed && typed.focus();
+    delete answerDraft[id];
+    answering = null;
+    return api('POST', `/api/steps/${encodeURIComponent(id)}/answer`, { text }).then(() => view === 'graph' ? loadGraph() : refresh()).catch(showError);
   }
   const decide = e.target.closest('[data-step-allow],[data-step-refuse]');
   if (decide) {

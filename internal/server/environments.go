@@ -23,6 +23,10 @@ func (s *Server) environmentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/steps/{id}/environment", s.setStepEnvironment)
 	mux.HandleFunc("POST /api/steps/{id}/decision", s.decideStep)
 	mux.HandleFunc("GET /api/steps/{id}/log", s.stepLog)
+	mux.HandleFunc("POST /api/steps/{id}/answer", s.answerStep)
+	mux.HandleFunc("GET /api/steps/{id}/questions", s.stepQuestions)
+	mux.HandleFunc("GET /api/steps/{id}/shots", s.stepShots)
+	mux.HandleFunc("GET /api/steps/{id}/shots/{name}", s.stepShot)
 	mux.HandleFunc("POST /api/tasks/{id}/branch", s.settleBranch)
 	mux.HandleFunc("GET /api/route", s.tryRoute)
 }
@@ -211,7 +215,12 @@ func (s *Server) stepLog(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"lines": lines, "operations": ops})
+	qs, err := s.Store.ListStepQuestions(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"lines": lines, "operations": ops, "questions": qs, "shots": s.shotNames(r.PathValue("id"))})
 }
 
 // tryRoute answers "where would a coding step with this repository and text go?", for checking rules

@@ -59,7 +59,15 @@ type Environment struct {
 	HostWork bool `json:"host_work"`
 	// Herdr runs coding steps as interactive agent sessions in herdr (https://herdr.dev) where the steps
 	// run, so the human can watch them and step in. Off (the default), they run headless.
-	Herdr     bool  `json:"herdr"`
+	Herdr bool `json:"herdr"`
+	// StepMinutes is how long the agent may work on one coding step before it is stopped and started
+	// again from where it was. 0 means the default.
+	StepMinutes int `json:"step_minutes"`
+	// GuideRepos are the repositories (or folders of repositories) whose own instructions for agents
+	// (AGENTS.md or CLAUDE.md at the top) are handed to coding steps as the user's rules for working there.
+	GuideRepos []string `json:"guide_repos"`
+	// AllowWeb lets the agent search the web and read pages while it works on a coding step.
+	AllowWeb  bool  `json:"allow_web"`
 	CreatedAt int64 `json:"created_at"`
 }
 
@@ -93,17 +101,20 @@ type Rule struct {
 	Enabled bool   `json:"enabled"`
 }
 
-const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at,auto_run,allow_shell,push_repos,manual_merge,auto_ops,after_merge,host_work,herdr`
+const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at,auto_run,allow_shell,push_repos,manual_merge,auto_ops,after_merge,host_work,herdr,step_minutes,guide_repos,allow_web`
 
 func scanEnv(row interface{ Scan(...any) error }) (Environment, error) {
 	var e Environment
-	var dirs, push, after string
+	var dirs, push, after, guide string
 	err := row.Scan(&e.ID, &e.Name, &e.Kind, &e.Target, &e.Agent, &dirs, &e.MaxParallel, &e.Enabled, &e.Default, &e.Auto, &e.CreatedAt,
-		&e.AutoRun, &e.AllowShell, &push, &e.ManualMerge, &e.AutoOps, &after, &e.HostWork, &e.Herdr)
+		&e.AutoRun, &e.AllowShell, &push, &e.ManualMerge, &e.AutoOps, &after, &e.HostWork, &e.Herdr, &e.StepMinutes, &guide, &e.AllowWeb)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, ErrNotFound
 	}
-	e.Workdirs, e.PushRepos, e.AfterMerge = []string{}, []string{}, []MergeCommand{}
+	e.Workdirs, e.PushRepos, e.AfterMerge, e.GuideRepos = []string{}, []string{}, []MergeCommand{}, []string{}
+	if err == nil && guide != "" {
+		json.Unmarshal([]byte(guide), &e.GuideRepos)
+	}
 	if err == nil && after != "" {
 		json.Unmarshal([]byte(after), &e.AfterMerge)
 	}
@@ -162,6 +173,12 @@ func (s *Store) Routing(ctx context.Context) (envs []Environment, rules []Rule, 
 	return envs, rules, err
 }
 
+// The bounds of Environment.StepMinutes.
+const (
+	MinStepMinutes = 5
+	MaxStepMinutes = 180
+)
+
 func validKind(kind string) bool { return kind == EnvLocal || kind == EnvWSL || kind == EnvRemote }
 
 func cleanList(items []string) []string {
@@ -178,7 +195,7 @@ func cleanList(items []string) []string {
 // Making it the default takes the mark away from any other.
 func (s *Store) SaveEnvironment(ctx context.Context, e Environment) (Environment, error) {
 	e.Name, e.Target, e.Agent, e.Workdirs = strings.TrimSpace(e.Name), strings.TrimSpace(e.Target), strings.TrimSpace(e.Agent), cleanList(e.Workdirs)
-	e.PushRepos = cleanList(e.PushRepos)
+	e.PushRepos, e.GuideRepos = cleanList(e.PushRepos), cleanList(e.GuideRepos)
 	kept := []MergeCommand{}
 	for _, c := range e.AfterMerge {
 		c.Repo, c.Command = strings.TrimSpace(c.Repo), strings.TrimSpace(c.Command)
@@ -198,6 +215,8 @@ func (s *Store) SaveEnvironment(ctx context.Context, e Environment) (Environment
 		return e, fmt.Errorf("%w: unknown kind %q", ErrBadInput, e.Kind)
 	case e.Kind != EnvLocal && e.Target == "":
 		return e, fmt.Errorf("%w: a WSL distribution or SSH host is required", ErrBadInput)
+	case e.StepMinutes != 0 && (e.StepMinutes < MinStepMinutes || e.StepMinutes > MaxStepMinutes):
+		return e, fmt.Errorf("%w: step_minutes must be between %d and %d, or 0 for the default", ErrBadInput, MinStepMinutes, MaxStepMinutes)
 	case e.MaxParallel < 1 || e.MaxParallel > 16:
 		return e, fmt.Errorf("%w: max_parallel must be between 1 and 16", ErrBadInput)
 	}
@@ -207,17 +226,18 @@ func (s *Store) SaveEnvironment(ctx context.Context, e Environment) (Environment
 	dirs, _ := json.Marshal(e.Workdirs)
 	push, _ := json.Marshal(e.PushRepos)
 	after, _ := json.Marshal(e.AfterMerge)
+	guide, _ := json.Marshal(e.GuideRepos)
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if e.ID == "" {
 			e.ID, e.CreatedAt = newID("env"), nowMS()
-			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				e.ID, e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.Auto, e.CreatedAt,
-				e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr); err != nil {
+				e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb); err != nil {
 				return err
 			}
 		} else {
-			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=?, auto_run=?, allow_shell=?, push_repos=?, manual_merge=?, auto_ops=?, after_merge=?, host_work=?, herdr=? WHERE id=?`,
-				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.ID)
+			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=?, auto_run=?, allow_shell=?, push_repos=?, manual_merge=?, auto_ops=?, after_merge=?, host_work=?, herdr=?, step_minutes=?, guide_repos=?, allow_web=? WHERE id=?`,
+				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb, e.ID)
 			if err != nil {
 				return err
 			}

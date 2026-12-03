@@ -76,6 +76,8 @@ type Server struct {
 	Restart func()
 	// Categories are the kinds of work a step can have, for the graph's filter.
 	Categories []Category
+	// ShotsDir is where the pictures of pages that coding steps took are kept; empty where there are none.
+	ShotsDir string
 	// Port the server listens on; used to reject requests addressed to any other host.
 	Port string
 	// Version is what this build calls itself; shown in the UI so the user can tell which one is running.

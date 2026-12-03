@@ -114,7 +114,8 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 		}
 		e.OnChange()
 	}
-	h, limit := t.h, e.CodeTimeout
+	h, limit := t.h, e.stepLimit(t.env)
+	minutes := strconv.Itoa(int(limit / time.Minute))
 	// Where the environment asks for it and herdr is up, the agent works in a herdr workspace the human can
 	// watch, and may have to wait there for the human's answer. Otherwise it runs headless, as always.
 	var inHerdr *llm.HerdrRun
@@ -221,29 +222,86 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	if err != nil {
 		return err
 	}
+	// What the step asked the human so far, how often it ran out of time, and what the task's other steps
+	// left for it.
+	qs, err := e.Store.ListStepQuestions(ctx, st.ID)
+	if err != nil {
+		return err
+	}
+	resumes, err := e.Store.StepResumes(ctx, st.ID)
+	if err != nil {
+		return err
+	}
+	notes, err := e.Store.TaskNotes(ctx, st)
+	if err != nil {
+		return err
+	}
+	scratch := h.join(wt, scratchDir)
+	in["answers"], in["may_ask"], in["interrupted"] = answersIn(qs), len(qs) < maxStepQuestions, resumes > 0
+	if len(qs) > 0 || resumes > 0 {
+		in["progress_so_far"] = st.Result
+	}
+	in["task_notes"], in["repository_guide"], in["can_use_web"] = notes, e.guide(ctx, t, wt), t.env.AllowWeb
+	in["scratch_dir"], in["browser"] = scratch, nil
+	if t.env.AllowShell {
+		if b := findBrowser(ctx, h); b != "" {
+			in["browser"] = browserIn(b, scratch, h)
+		}
+	}
 	var out struct {
 		Result        string         `json:"result"`
 		Succeeded     bool           `json:"succeeded"`
 		FailureReason string         `json:"failure_reason"`
 		Commands      []askedCommand `json:"commands"`
+		Question      string         `json:"question"`
+		Options       []string       `json:"question_options"`
+		Notes         string         `json:"notes"`
 	}
+	timedOut := false
 	err = e.traced(ctx, "run", "", st.TaskID, t.agent, in, &out, limit, func(ctx context.Context, in string) (llm.Response, error) {
-		return e.Coder.Code(ctx, llm.CodeRequest{Request: llm.Request{System: codePrompt, Input: in, Schema: codeSchema, Model: t.agent},
-			Dir: wt, Distro: h.distro, AllowShell: t.env.AllowShell, Progress: say, Herdr: inHerdr})
+		resp, err := e.Coder.Code(ctx, llm.CodeRequest{Request: llm.Request{System: codePrompt, Input: in, Schema: codeSchema, Model: t.agent},
+			Dir: wt, Distro: h.distro, AllowShell: t.env.AllowShell, AllowWeb: t.env.AllowWeb, Progress: say, Herdr: inHerdr})
+		timedOut = err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)
+		return resp, err
 	})
+	// The pictures the agent took are for the human; the rest of its scratch folder is of no use any more.
+	shots := e.collectShots(bg, h, scratch, st.ID)
+	h.removeAll(bg, scratch)
+	// Never commit the folders the agent and Kanbo pass things through.
+	stage := []string{"add", "-A", "--", ".", ":(exclude)" + scratchDir, ":(exclude).kanbo-step"}
 	if err != nil {
-		return err
+		if !timedOut || ctx.Err() != nil {
+			return err
+		}
+		// Out of time. What was changed so far is kept on the branch, and the step is started again from
+		// there; after a few times it ends as it is.
+		say("制限時間（" + minutes + "分）になったので、エージェントを止めました")
+		if resumes < maxStepResumes {
+			changed := "ファイルの変更はまだありませんでした。"
+			h.git(bg, wt, stage...)
+			if stat, _ := h.git(bg, wt, "diff", "--cached", "--stat"); stat != "" {
+				if _, err := h.git(bg, wt, "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", st.Title+"（途中）\n\nKanbo step "+st.ID); err != nil {
+					keep = true
+					return fail("途中の変更をコミットできませんでした（" + err.Error() + "）。変更は " + kept() + " に残しています")
+				}
+				changed = "そこまでの変更はフォルダに残っています：\n" + stat
+			}
+			say("続きから再開します（" + strconv.Itoa(resumes+1) + "回目）")
+			return e.Store.ResumeStep(bg, st.ID, strings.TrimSpace(st.Result+"\n\n（制限時間 "+minutes+" 分で中断されました。"+changed+"）"))
+		}
+		out.Result, out.Succeeded, out.Commands, out.Question = st.Result, false, nil, ""
+		out.FailureReason = "制限時間（" + minutes + "分）のうちに終わりませんでした。続きからの再開も " + strconv.Itoa(maxStepResumes) + " 回行いました"
 	}
 
 	// Commit whatever was changed, also when the agent says it did not reach the goal: nothing is lost.
 	// The commit is not signed and runs no hooks; both belong to the user taking the branch in.
 	note := "ファイルの変更はありませんでした。"
 	say("エージェントの作業が終わりました。変更を記録します")
-	if _, err := h.git(bg, wt, "add", "-A"); err != nil {
+	if _, err := h.git(bg, wt, stage...); err != nil {
 		keep = true
 		return fail("変更を記録できませんでした（" + err.Error() + "）。変更は " + kept() + " に残しています")
 	}
-	if dirty, _ := h.git(bg, wt, "status", "--porcelain"); dirty != "" {
+	if staged, _ := h.git(bg, wt, "diff", "--cached", "--name-only"); staged != "" {
 		if _, err := h.git(bg, wt, "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", st.Title+"\n\nKanbo step "+st.ID); err != nil {
 			keep = true
 			return fail("変更をコミットできませんでした（" + err.Error() + "）。変更は " + kept() + " に残しています")
@@ -272,6 +330,23 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 			}
 			cancel()
 		}
+	}
+
+	if n := truncate(strings.TrimSpace(out.Notes), maxNotes); n != "" {
+		if err := e.Store.SetStepNotes(bg, st.ID, n); err != nil {
+			return err
+		}
+	}
+	if len(shots) > 0 {
+		say("画面の画像を " + strconv.Itoa(len(shots)) + " 枚残しました")
+		note += "\n画面の画像を " + strconv.Itoa(len(shots)) + " 枚残しました（このステップの表示で見られます）。"
+	}
+
+	// The agent needs the human to decide something: stop here, and go on with the answer.
+	if q := truncate(strings.TrimSpace(out.Question), 500); q != "" && len(qs) < maxStepQuestions {
+		say("ユーザーへの質問があります：" + q)
+		e.notify("Kanbo：作業の途中で質問があります", st.Title+"："+q)
+		return e.Store.AskStep(bg, st.ID, strings.TrimSpace(out.Result), q, cleanOptions(out.Options))
 	}
 
 	// The agent needs something done that it may not do itself: stop here, and go on once that is settled.

@@ -62,6 +62,8 @@ type Engine struct {
 	// HerdrStatus says whether herdr is installed and up where steps run (distro: the WSL distribution, or
 	// empty for this machine). Nil means asking herdr itself.
 	HerdrStatus func(ctx context.Context, distro string) (installed, running bool, version string)
+	// ShotsDir is where the pictures of pages that coding steps took are kept, one folder per step.
+	ShotsDir string
 	// Notify, when set, shows the human a desktop notification.
 	Notify func(title, body string)
 	// BaseURL is where this Kanbo is reached; commands run after a merge get it as KANBO_URL.

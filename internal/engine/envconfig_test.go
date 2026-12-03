@@ -158,3 +158,27 @@ func TestApplySettings(t *testing.T) {
 		t.Errorf("got %+v, lines %q", got, lines)
 	}
 }
+
+func TestApplyMoreSettings(t *testing.T) {
+	env := store.Environment{Kind: store.EnvLocal, StepMinutes: 60, GuideRepos: []string{`D:\workspace\kanbo`}}
+	got, lines, err := applySettings(env, []settingChange{
+		{Setting: "allow_web", Value: "on"},
+		{Setting: "step_minutes", Value: "default"},
+		{Setting: "guide_repos_add", Value: `D:\workspace\other`},
+		{Setting: "guide_repos_remove", Value: `d:\workspace\kanbo\`},
+	})
+	if err != nil || len(lines) != 4 || !got.AllowWeb || got.StepMinutes != 0 || len(got.GuideRepos) != 1 || got.GuideRepos[0] != `D:\workspace\other` {
+		t.Errorf("got %+v, lines %q, err %v", got, lines, err)
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "1ステップの制限時間：60分 → 既定") {
+		t.Errorf("lines: %q", lines)
+	}
+	if got, lines, err := applySettings(env, []settingChange{{Setting: "step_minutes", Value: "90"}, {Setting: "step_minutes", Value: "90"}}); err != nil || len(lines) != 1 || got.StepMinutes != 90 {
+		t.Errorf("got %+v, lines %q, err %v", got, lines, err)
+	}
+	for _, bad := range []string{"3", "500", "long", "-20"} {
+		if _, _, err := applySettings(env, []settingChange{{Setting: "step_minutes", Value: bad}}); err == nil {
+			t.Errorf("step_minutes %q must be refused", bad)
+		}
+	}
+}

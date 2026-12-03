@@ -72,6 +72,8 @@ type CodeRequest struct {
 	Herdr *HerdrRun
 	// AllowShell also lets it run commands. Commands are not confined to Dir.
 	AllowShell bool
+	// AllowWeb also lets it search the web and read pages.
+	AllowWeb bool
 	// Progress, when set, is called while the agent works with short lines saying what it is doing.
 	Progress func(line string)
 }
@@ -88,6 +90,9 @@ func (c *ClaudeCLI) Code(ctx context.Context, req CodeRequest) (Response, error)
 	tools := "Read,Edit,Write,Glob,Grep"
 	if req.AllowShell {
 		tools += ",Bash"
+	}
+	if req.AllowWeb {
+		tools += ",WebSearch,WebFetch"
 	}
 	if req.Herdr != nil {
 		return c.codeInHerdr(ctx, req, tools)

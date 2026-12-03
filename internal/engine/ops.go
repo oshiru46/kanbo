@@ -16,8 +16,9 @@ import (
 // they printed. The model proposes, the app decides: only the exact commands shown are run.
 
 const codeSchema = `{"type":"object","properties":{"result":{"type":"string"},"succeeded":{"type":"boolean"},"failure_reason":{"type":"string"},` +
-	`"commands":{"type":"array","items":{"type":"object","properties":{"command":{"type":"string"},"reason":{"type":"string"}},"required":["command","reason"],"additionalProperties":false}}},` +
-	`"required":["result","succeeded","failure_reason","commands"],"additionalProperties":false}`
+	`"commands":{"type":"array","items":{"type":"object","properties":{"command":{"type":"string"},"reason":{"type":"string"}},"required":["command","reason"],"additionalProperties":false}},` +
+	`"question":{"type":"string"},"question_options":{"type":"array","items":{"type":"string"}},"notes":{"type":"string"}},` +
+	`"required":["result","succeeded","failure_reason","commands","question","question_options","notes"],"additionalProperties":false}`
 
 const (
 	// A step may ask for this many commands in all, and this many at once: enough for a missing tool or

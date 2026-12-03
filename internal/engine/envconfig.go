@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 
 	"kanbo/internal/store"
@@ -23,7 +24,7 @@ type settingChange struct {
 }
 
 // The schema of the changes, shared by the task's answer and its plan's parts.
-const settingsSchema = `{"type":"array","items":{"type":"object","properties":{"setting":{"type":"string","enum":["workdirs_add","workdirs_remove","allow_shell","auto_run","auto_ops","manual_merge","host_work","herdr","push_repos_add","push_repos_remove","after_merge_add","after_merge_remove"]},"value":{"type":"string"},"repo":{"type":"string"}},"required":["setting","value","repo"],"additionalProperties":false}}`
+const settingsSchema = `{"type":"array","items":{"type":"object","properties":{"setting":{"type":"string","enum":["workdirs_add","workdirs_remove","allow_shell","auto_run","auto_ops","manual_merge","host_work","herdr","push_repos_add","push_repos_remove","after_merge_add","after_merge_remove","allow_web","guide_repos_add","guide_repos_remove","step_minutes"]},"value":{"type":"string"},"repo":{"type":"string"}},"required":["setting","value","repo"],"additionalProperties":false}}`
 
 // envSettings are an environment's settings as the secretary is shown them.
 type envSettings struct {
@@ -36,10 +37,17 @@ type envSettings struct {
 	Herdr       bool                 `json:"herdr"`
 	PushRepos   []string             `json:"push_repos"`
 	AfterMerge  []store.MergeCommand `json:"after_merge"`
+	AllowWeb    bool                 `json:"allow_web"`
+	GuideRepos  []string             `json:"guide_repos"`
+	// StepMinutes is 0 for the default.
+	StepMinutes int `json:"step_minutes"`
 }
 
 func settingsOf(env store.Environment) envSettings {
-	s := envSettings{env.Workdirs, env.AllowShell, env.AutoRun, env.AutoOps, env.ManualMerge, env.HostWork, env.Herdr, env.PushRepos, env.AfterMerge}
+	s := envSettings{env.Workdirs, env.AllowShell, env.AutoRun, env.AutoOps, env.ManualMerge, env.HostWork, env.Herdr, env.PushRepos, env.AfterMerge, env.AllowWeb, env.GuideRepos, env.StepMinutes}
+	if s.GuideRepos == nil {
+		s.GuideRepos = []string{}
+	}
 	if s.Workdirs == nil {
 		s.Workdirs = []string{}
 	}
@@ -63,6 +71,14 @@ var settingSwitches = []struct {
 	{"manual_merge", "変更を自動で取り込まない", func(e *store.Environment) *bool { return &e.ManualMerge }},
 	{"host_work", "リポジトリのない作業を実行する", func(e *store.Environment) *bool { return &e.HostWork }},
 	{"herdr", "herdr で実行する", func(e *store.Environment) *bool { return &e.Herdr }},
+	{"allow_web", "Web の検索と閲覧を許可する", func(e *store.Environment) *bool { return &e.AllowWeb }},
+}
+
+func minutesLabel(m int) string {
+	if m == 0 {
+		return "既定"
+	}
+	return strconv.Itoa(m) + "分"
 }
 
 func onOff(on bool) string {
@@ -90,6 +106,7 @@ func applySettings(env store.Environment, changes []settingChange) (store.Enviro
 	env.Workdirs = append([]string{}, env.Workdirs...)
 	env.PushRepos = append([]string{}, env.PushRepos...)
 	env.AfterMerge = append([]store.MergeCommand{}, env.AfterMerge...)
+	env.GuideRepos = append([]string{}, env.GuideRepos...)
 	list := func(c settingChange, label string, items *[]string, add bool) error {
 		p := strings.TrimSpace(c.Value)
 		if p == "" {
@@ -135,6 +152,19 @@ next:
 			err = list(c, "作業してよいフォルダ", &env.Workdirs, key == "workdirs_add")
 		case "push_repos_add", "push_repos_remove":
 			err = list(c, "push してよいリポジトリ", &env.PushRepos, key == "push_repos_add")
+		case "guide_repos_add", "guide_repos_remove":
+			err = list(c, "決まりごとのファイルを読むリポジトリ", &env.GuideRepos, key == "guide_repos_add")
+		case "step_minutes":
+			want := 0
+			if v := strings.ToLower(strings.TrimSpace(c.Value)); v != "default" && v != "0" && v != "" {
+				if want, err = strconv.Atoi(v); err != nil || want < store.MinStepMinutes || want > store.MaxStepMinutes {
+					return env, nil, errors.New("1ステップの制限時間は " + strconv.Itoa(store.MinStepMinutes) + "〜" + strconv.Itoa(store.MaxStepMinutes) + " 分の数字か、default で指定します")
+				}
+			}
+			if want != env.StepMinutes {
+				lines = append(lines, "1ステップの制限時間："+minutesLabel(env.StepMinutes)+" → "+minutesLabel(want))
+				env.StepMinutes = want
+			}
 		case "after_merge_add", "after_merge_remove":
 			repo, command := strings.TrimSpace(c.Repo), strings.TrimSpace(c.Value)
 			if repo == "" || command == "" {

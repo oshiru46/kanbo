@@ -153,6 +153,7 @@ func run(port, dbPath, triageAgent, workAgent, notice string) (restart bool, err
 		return false, err
 	}
 	eng.Coder, eng.WorkRoot, eng.BaseURL = reg, filepath.Join(dataDir, "worktrees"), "http://127.0.0.1:"+port
+	eng.ShotsDir = filepath.Join(dataDir, "shots")
 	eng.Agents = reg.Status
 	workerDone := make(chan struct{})
 	go func() {
@@ -210,7 +211,7 @@ func run(port, dbPath, triageAgent, workAgent, notice string) (restart bool, err
 	}
 	srv := &http.Server{
 		Handler: (&server.Server{Store: st, Hub: hub, Wake: eng.Wake, UI: web.FS(), Port: port, Version: buildVersion(), Branches: eng, EnvTester: eng, Restart: askRestart,
-			Agents: reg, DefaultTriage: triageAgent, DefaultWork: workAgent, Categories: categories, Notifier: notifier}).Handler(),
+			Agents: reg, DefaultTriage: triageAgent, DefaultWork: workAgent, Categories: categories, Notifier: notifier, ShotsDir: eng.ShotsDir}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	slog.Info("kanbo started", "version", buildVersion(), "url", "http://127.0.0.1:"+port, "db", dbPath)

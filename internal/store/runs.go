@@ -46,6 +46,12 @@ func (s *Store) DecideStep(ctx context.Context, id string, allow bool) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET updated_at=? WHERE id=?`, now, st.TaskID); err != nil {
 			return err
 		}
+		// A step that stopped with a question is answered, not allowed or refused.
+		if sq, err := pendingQuestion(ctx, tx, id); err != nil {
+			return err
+		} else if sq != nil {
+			return fmt.Errorf("%w: the step waits with a question", ErrBadState)
+		}
 		// A step that already ran and waits with commands for Kanbo to run: the answer is about those.
 		if ops, err := listOps(ctx, tx, id, OpPending); err != nil {
 			return err
@@ -133,6 +139,8 @@ type WaitingStep struct {
 	WillMerge bool `json:"will_merge"`
 	// Operations are the commands the step asks Kanbo to run; empty when it waits to start its run.
 	Operations []StepOp `json:"operations"`
+	// Question is what the step stopped to ask the human; nil when it waits for something else.
+	Question *StepQuestion `json:"question"`
 }
 
 // ListWaitingSteps returns the steps waiting for approval, oldest first.
@@ -167,6 +175,9 @@ func (s *Store) ListWaitingSteps(ctx context.Context) ([]WaitingStep, error) {
 			}
 			w := WaitingStep{Step: st, TaskTitle: titles[i]}
 			if w.Operations, err = listOps(ctx, tx, id, OpPending); err != nil {
+				return err
+			}
+			if w.Question, err = pendingQuestion(ctx, tx, id); err != nil {
 				return err
 			}
 			for _, e := range envs {
