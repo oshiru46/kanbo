@@ -578,7 +578,7 @@ function renderEnvs() {
       <label class="field">種類 <select data-f="kind">${Object.entries(ENV_KIND).map(([k, label]) => `<option value="${k}" ${k === e.kind ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
       <label class="field" ${e.kind === 'local' ? 'hidden' : ''}>${e.kind === 'remote' ? 'SSHの接続先' : 'ディストリビューション'} <input type="text" data-f="target" value="${esc(e.target)}" style="flex:1;width:auto"></label>
       <label class="field">エージェント <select data-f="agent">${agentOptions([['', '指定なし']], e.agent)}</select></label>
-      <label>作業してよいフォルダ（1行に1つ）<textarea data-f="workdirs" style="min-height:56px" placeholder="例：D:\\workspace">${esc(e.workdirs.join('\n'))}</textarea></label>
+      <label>作業してよいフォルダ（1行に1つ）<textarea data-f="workdirs" style="min-height:56px" placeholder="例：${e.kind === 'wsl' ? '/home/you/src' : 'D:\\workspace'}">${esc(e.workdirs.join('\n'))}</textarea></label>
       <div class="row" style="margin-top:6px">
         <label class="row" style="gap:5px">同時実行 <input type="number" data-f="max_parallel" min="1" max="16" value="${e.max_parallel}" style="width:64px"></label>
         <label class="row" style="gap:5px"><input type="checkbox" data-f="enabled" ${e.enabled ? 'checked' : ''}> 有効</label>
@@ -596,8 +596,8 @@ function renderEnvs() {
       <small>エージェントは、作業フォルダの外に届くコマンド（ツールのインストールなど）を自分では実行せず、Kanbo に頼みます。オフのときは、コマンドを見て「実行する」か「見送る」を選びます。オンにすると確認なしで実行されます（人から届いた文面を含むタスクは、必ず承認待ちになります）。</small>
       <label class="row" style="gap:5px"><input type="checkbox" data-f="manual_merge" ${e.manual_merge ? 'checked' : ''}> 変更を自動で取り込まない</label>
       <small>オフのとき、タスクのステップがすべて成功すると、変更を元のブランチに自動で取り込みます。衝突などで取り込めないときだけ、タスクの一覧に出ます。</small>
-      <label>push してよいリポジトリ（1行に1つ。空なら push しない。push するのは作業用ブランチだけ）<textarea data-f="push_repos" style="min-height:40px" placeholder="例：D:\\workspace\\kanbo">${esc((e.push_repos || []).join('\n'))}</textarea></label>
-      <label>取り込んだ後に実行するコマンド（1行に1つ、「リポジトリのフォルダ =&gt; コマンド」の形。空なら何もしない）<textarea data-f="after_merge" style="min-height:40px" placeholder="例：D:\\workspace\\kanbo =&gt; powershell -File scripts\\redeploy.ps1">${esc((e.after_merge || []).map(c => c.repo + ' => ' + c.command).join('\n'))}</textarea></label>
+      <label>push してよいリポジトリ（1行に1つ。空なら push しない。push するのは作業用ブランチだけ）<textarea data-f="push_repos" style="min-height:40px" placeholder="例：${e.kind === 'wsl' ? '/home/you/src/kanbo' : 'D:\\workspace\\kanbo'}">${esc((e.push_repos || []).join('\n'))}</textarea></label>
+      <label>取り込んだ後に実行するコマンド（1行に1つ、「リポジトリのフォルダ =&gt; コマンド」の形。空なら何もしない）<textarea data-f="after_merge" style="min-height:40px" placeholder="例：${e.kind === 'wsl' ? '/home/you/src/kanbo =&gt; make install' : 'D:\\workspace\\kanbo =&gt; powershell -File scripts\\redeploy.ps1'}">${esc((e.after_merge || []).map(c => c.repo + ' => ' + c.command).join('\n'))}</textarea></label>
       <small>変更を取り込んだ直後に、そのリポジトリのフォルダで実行します（ビルドや再起動など）。承認は求めません。</small>
       <div class="row"><small>テストは、今の入力内容（保存前でも）で確かめます。エージェントを実際に1回動かすので、1分ほどかかることがあります。</small><div class="spacer"></div><button data-env-test>テスト</button><button data-env-save>保存</button><button data-env-delete>削除</button></div>
       <div data-env-result aria-live="polite"></div>
