@@ -76,7 +76,9 @@ func progressLines(line []byte, dir string) []string {
 			}
 			if p := c.Input.FilePath + c.Input.Path; arg == "" && p != "" {
 				arg = p
-				if rel, err := filepath.Rel(dir, p); err == nil && !strings.HasPrefix(rel, "..") {
+				if rest, ok := strings.CutPrefix(p, strings.TrimRight(dir, "/")+"/"); ok && strings.HasPrefix(dir, "/") {
+					arg = rest // a Linux path, in a WSL distribution
+				} else if rel, err := filepath.Rel(dir, p); err == nil && !strings.HasPrefix(rel, "..") {
 					arg = filepath.ToSlash(rel)
 				}
 			}

@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"kanbo/internal/llm"
 	"kanbo/internal/store"
 )
 
@@ -75,5 +77,38 @@ func TestRestartEndpoint(t *testing.T) {
 	_, plain := newTestServer(t)
 	if w := do(plain, "POST", "/api/restart", `{}`, jsonCT); w.Code != http.StatusBadRequest {
 		t.Errorf("without a restart function: %d, want 400", w.Code)
+	}
+}
+
+type fakeEnvTester struct{ got store.Environment }
+
+func (f *fakeEnvTester) TestEnvironment(_ context.Context, env store.Environment, _ []llm.Status) []store.EnvCheck {
+	f.got = env
+	return []store.EnvCheck{{Name: "git", Status: "ok"}, {Name: "エージェント", Status: "fail", Detail: "ログインしていません"}}
+}
+
+func TestEnvironmentTestEndpoint(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ft := &fakeEnvTester{}
+	h := (&Server{Store: st, Hub: NewHub(), Wake: func() {}, UI: fstest.MapFS{"index.html": {Data: []byte("ui")}}, Port: "8787",
+		Agents: &llm.Registry{}, EnvTester: ft}).Handler()
+	// The environment in the request is tested as it is; it need not be saved.
+	req := httptest.NewRequest("POST", "/api/environments/test", strings.NewReader(`{"name":"x","kind":"local","workdirs":["D:/w"]}`))
+	req.Host = "127.0.0.1:8787"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"ok":false`) || !strings.Contains(rec.Body.String(), "ログインしていません") {
+		t.Fatalf("answer: %d %s", rec.Code, rec.Body)
+	}
+	if len(ft.got.Workdirs) != 1 || ft.got.Workdirs[0] != "D:/w" {
+		t.Errorf("tested: %+v", ft.got)
+	}
+	if envs, _, _ := st.Routing(context.Background()); len(envs) != 0 {
+		t.Errorf("testing must not save anything: %+v", envs)
 	}
 }

@@ -54,7 +54,18 @@ type Environment struct {
 	// AfterMerge are commands run in a repository once finished work was taken into its checked-out
 	// branch: building and restarting what runs from there, say.
 	AfterMerge []MergeCommand `json:"after_merge"`
-	CreatedAt  int64          `json:"created_at"`
+	// HostWork lets steps run commands in the environment that are not about a repository: installing a
+	// tool, looking at how the machine is set up. Off (the default), such requests are answered in writing.
+	HostWork  bool  `json:"host_work"`
+	CreatedAt int64 `json:"created_at"`
+}
+
+// EnvCheck is one thing looked at when an environment is tested: what was checked, how it went ("ok",
+// "warn", "fail", or "skip" when it was not tried) and what to tell the human.
+type EnvCheck struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Detail string `json:"detail"`
 }
 
 // MergeCommand is run in the repositories at or under Repo after work was taken in there.
@@ -79,13 +90,13 @@ type Rule struct {
 	Enabled bool   `json:"enabled"`
 }
 
-const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at,auto_run,allow_shell,push_repos,manual_merge,auto_ops,after_merge`
+const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at,auto_run,allow_shell,push_repos,manual_merge,auto_ops,after_merge,host_work`
 
 func scanEnv(row interface{ Scan(...any) error }) (Environment, error) {
 	var e Environment
 	var dirs, push, after string
 	err := row.Scan(&e.ID, &e.Name, &e.Kind, &e.Target, &e.Agent, &dirs, &e.MaxParallel, &e.Enabled, &e.Default, &e.Auto, &e.CreatedAt,
-		&e.AutoRun, &e.AllowShell, &push, &e.ManualMerge, &e.AutoOps, &after)
+		&e.AutoRun, &e.AllowShell, &push, &e.ManualMerge, &e.AutoOps, &after, &e.HostWork)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, ErrNotFound
 	}
@@ -196,14 +207,14 @@ func (s *Store) SaveEnvironment(ctx context.Context, e Environment) (Environment
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if e.ID == "" {
 			e.ID, e.CreatedAt = newID("env"), nowMS()
-			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				e.ID, e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.Auto, e.CreatedAt,
-				e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after)); err != nil {
+				e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork); err != nil {
 				return err
 			}
 		} else {
-			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=?, auto_run=?, allow_shell=?, push_repos=?, manual_merge=?, auto_ops=?, after_merge=? WHERE id=?`,
-				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.ID)
+			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=?, auto_run=?, allow_shell=?, push_repos=?, manual_merge=?, auto_ops=?, after_merge=?, host_work=? WHERE id=?`,
+				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.ID)
 			if err != nil {
 				return err
 			}

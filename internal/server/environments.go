@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"kanbo/internal/llm"
 	"kanbo/internal/store"
 )
 
@@ -12,6 +13,7 @@ import (
 func (s *Server) environmentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/environments", s.listEnvironments)
 	mux.HandleFunc("POST /api/environments", s.saveEnvironment)
+	mux.HandleFunc("POST /api/environments/test", s.testEnvironment)
 	mux.HandleFunc("PUT /api/environments/{id}", s.saveEnvironment)
 	mux.HandleFunc("DELETE /api/environments/{id}", s.deleteEnvironment)
 	mux.HandleFunc("POST /api/rules", s.saveRule)
@@ -59,6 +61,30 @@ func (s *Server) saveEnvironment(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Hub.Notify()
 	writeJSON(w, http.StatusOK, map[string]any{"environment": env})
+}
+
+// EnvTester is the part of the engine that tries out an environment.
+type EnvTester interface {
+	TestEnvironment(ctx context.Context, env store.Environment, agents []llm.Status) []store.EnvCheck
+}
+
+// testEnvironment tries out the environment in the request, saved or not, and says check by check whether
+// coding steps can run there. It starts the agent once, so the answer can take a minute.
+func (s *Server) testEnvironment(w http.ResponseWriter, r *http.Request) {
+	var in store.Environment
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if s.EnvTester == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "environments cannot be tested here"})
+		return
+	}
+	checks := s.EnvTester.TestEnvironment(r.Context(), in, s.Agents.Status(r.Context()))
+	ok := true
+	for _, c := range checks {
+		ok = ok && c.Status != "fail"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "checks": checks})
 }
 
 func (s *Server) deleteEnvironment(w http.ResponseWriter, r *http.Request) {

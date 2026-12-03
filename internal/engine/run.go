@@ -1,14 +1,9 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	_ "embed"
-	"fmt"
 	"log/slog"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -30,45 +25,9 @@ const maxDiff = 60000
 // runTarget is where and how a coding step really runs.
 type runTarget struct {
 	env   store.Environment
+	h     host   // where the repository is: this machine or a WSL distribution
 	root  string // top level of the repository
 	agent string
-}
-
-// git runs one git command in dir and returns its standard output.
-func git(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "-c", "core.quotepath=false"}, args...)...)
-	// Never wait for a password on a terminal nobody is looking at.
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if i := strings.LastIndexByte(msg, '\n'); i >= 0 {
-			msg = msg[i+1:]
-		}
-		if msg == "" {
-			msg = err.Error()
-		}
-		return "", fmt.Errorf("git %s: %s", args[0], msg)
-	}
-	return strings.TrimSpace(stdout.String()), nil
-}
-
-// inAny reports whether path lies in one of the folders. Symbolic links are resolved first, so a link
-// inside an allowed folder cannot lead out of it.
-func inAny(path string, dirs []string) bool {
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real
-	}
-	for _, d := range dirs {
-		if real, err := filepath.EvalSymlinks(d); err == nil {
-			d = real
-		}
-		if store.Under(path, d) {
-			return true
-		}
-	}
-	return false
 }
 
 // target decides whether a coding step can really run. When it cannot, why says what is missing and the
@@ -88,9 +47,14 @@ func (e *Engine) target(ctx context.Context, repo, envID, agent string) (t runTa
 		return t, "実行環境が見つかりません"
 	case !env.Enabled:
 		return t, "実行環境「" + env.Name + "」は無効になっています"
-	case env.Kind != store.EnvLocal:
-		return t, "実行環境「" + env.Name + "」（WSL・リモート）での実行にはまだ対応していません"
-	case !inAny(repo, env.Workdirs):
+	case env.Kind == store.EnvRemote:
+		return t, "実行環境「" + env.Name + "」（リモート）での実行にはまだ対応していません"
+	}
+	h := hostOf(env)
+	if !h.local() && !strings.HasPrefix(repo, "/") {
+		return t, "実行環境「" + env.Name + "」は WSL なので、リポジトリの場所は WSL の中のパス（/ で始まる）で指定します"
+	}
+	if !h.under(ctx, repo, env.Workdirs) {
 		return t, "リポジトリの場所が、実行環境「" + env.Name + "」の作業してよいフォルダの外です"
 	}
 	if agent == "" {
@@ -102,17 +66,20 @@ func (e *Engine) target(ctx context.Context, repo, envID, agent string) (t runTa
 	if !e.Coder.CanCode(agent) {
 		return t, "エージェント「" + agent + "」はファイルの変更にまだ対応していません（対応しているのは Claude です）"
 	}
-	if fi, err := os.Stat(repo); err != nil || !fi.IsDir() {
+	if !h.isDir(ctx, repo) {
+		if !h.local() {
+			return t, "リポジトリの場所が WSL（" + env.Target + "）の中に見つかりません"
+		}
 		return t, "リポジトリの場所がこのPCに見つかりません"
 	}
-	root, err := git(ctx, repo, "rev-parse", "--show-toplevel")
+	root, err := h.git(ctx, repo, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return t, "その場所は git のリポジトリではありません"
 	}
-	if !inAny(root, env.Workdirs) {
+	if !h.under(ctx, root, env.Workdirs) {
 		return t, "リポジトリ全体が、実行環境「" + env.Name + "」の作業してよいフォルダの外にあります"
 	}
-	return runTarget{env: env, root: filepath.FromSlash(root), agent: agent}, ""
+	return runTarget{env: env, h: h, root: h.clean(root), agent: agent}, ""
 }
 
 // run lets the agent work on the step in a worktree and records the outcome on the step.
@@ -142,11 +109,15 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	}
 	// One work branch per task: its steps never run at once (they share the repository as a resource), so
 	// each one builds on what the earlier ones committed.
-	branch, wt := "kanbo/"+st.TaskID, filepath.Join(e.WorkRoot, st.ID)
-	_, verr := git(ctx, t.root, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	h, branch := t.h, "kanbo/"+st.TaskID
+	wt, err := h.workDir(ctx, e.WorkRoot, st.ID)
+	if err != nil {
+		return fail("作業用のフォルダを用意できませんでした（" + err.Error() + "）")
+	}
+	_, verr := h.git(ctx, t.root, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
 	existed := verr == nil
-	os.RemoveAll(wt) // left behind by an attempt that was cut short
-	git(ctx, t.root, "worktree", "prune")
+	h.removeAll(ctx, wt) // left behind by an attempt that was cut short
+	h.git(ctx, t.root, "worktree", "prune")
 	add := []string{"worktree", "add", "-b", branch, wt, "HEAD"}
 	if existed {
 		add = []string{"worktree", "add", wt, branch}
@@ -159,37 +130,46 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 		e.OnChange()
 	}
 	say("作業用フォルダを用意します（ブランチ " + branch + "）")
-	if _, err := git(ctx, t.root, add...); err != nil {
+	if _, err := h.git(ctx, t.root, add...); err != nil {
 		return fail("作業用のフォルダを用意できませんでした（" + err.Error() + "）")
 	}
 	if !existed {
 		// Remember where the work started: that is where it is taken in when it is done.
-		if base, err := git(ctx, t.root, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil && base != "" {
-			git(ctx, t.root, "config", "branch."+branch+"."+baseKey, base)
+		if base, err := h.git(ctx, t.root, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil && base != "" {
+			h.git(ctx, t.root, "config", "branch."+branch+"."+baseKey, base)
 		}
 	}
-	before, err := git(ctx, wt, "rev-parse", "HEAD")
+	before, err := h.git(ctx, wt, "rev-parse", "HEAD")
 	keep := false // keep the worktree: it holds changes that could not be committed
 	defer func() {
 		if keep {
 			return
 		}
-		if _, err := git(bg, t.root, "worktree", "remove", "--force", wt); err != nil {
+		if _, err := h.git(bg, t.root, "worktree", "remove", "--force", wt); err != nil {
 			slog.Warn("remove worktree", "dir", wt, "err", err)
 		}
-		os.RemoveAll(wt)
-		if after, err := git(bg, t.root, "rev-parse", "refs/heads/"+branch); !existed && err == nil && after == before {
-			git(bg, t.root, "branch", "-D", branch) // nothing was committed: do not leave an empty branch
+		h.removeAll(bg, wt)
+		if after, err := h.git(bg, t.root, "rev-parse", "refs/heads/"+branch); !existed && err == nil && after == before {
+			h.git(bg, t.root, "branch", "-D", branch) // nothing was committed: do not leave an empty branch
 		}
 	}()
 	if err != nil {
 		return fail("作業用のフォルダを確認できませんでした（" + err.Error() + "）")
 	}
 
-	if ops, err = e.runOps(ctx, wt, ops, say); err != nil {
+	// Without a name and an address git refuses to commit. Say so now, before the agent's work is spent.
+	if _, err := h.git(ctx, wt, "var", "GIT_AUTHOR_IDENT"); err != nil {
+		where := ""
+		if !h.local() {
+			where = "WSL の中で、"
+		}
+		return fail("コミットに使う名前とメールが git に設定されていません。" + where + "git config --global user.name と user.email を設定してください")
+	}
+
+	if ops, err = e.runOps(ctx, h, wt, ops, say); err != nil {
 		return err
 	}
-	in, err := withOps(input, ops, st.Result)
+	in, err := withOps(input, ops, st.Result, h.shell())
 	if err != nil {
 		return err
 	}
@@ -201,7 +181,7 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	}
 	err = e.traced(ctx, "run", "", st.TaskID, t.agent, in, &out, e.CodeTimeout, func(ctx context.Context, in string) (llm.Response, error) {
 		return e.Coder.Code(ctx, llm.CodeRequest{Request: llm.Request{System: codePrompt, Input: in, Schema: codeSchema, Model: t.agent},
-			Dir: wt, AllowShell: t.env.AllowShell, Progress: say})
+			Dir: wt, Distro: h.distro, AllowShell: t.env.AllowShell, Progress: say})
 	})
 	if err != nil {
 		return err
@@ -211,33 +191,33 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	// The commit is not signed and runs no hooks; both belong to the user taking the branch in.
 	note := "ファイルの変更はありませんでした。"
 	say("エージェントの作業が終わりました。変更を記録します")
-	if _, err := git(bg, wt, "add", "-A"); err != nil {
+	if _, err := h.git(bg, wt, "add", "-A"); err != nil {
 		keep = true
 		return fail("変更を記録できませんでした（" + err.Error() + "）。変更は " + wt + " に残しています")
 	}
-	if dirty, _ := git(bg, wt, "status", "--porcelain"); dirty != "" {
-		if _, err := git(bg, wt, "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", st.Title+"\n\nKanbo step "+st.ID); err != nil {
+	if dirty, _ := h.git(bg, wt, "status", "--porcelain"); dirty != "" {
+		if _, err := h.git(bg, wt, "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", st.Title+"\n\nKanbo step "+st.ID); err != nil {
 			keep = true
 			return fail("変更をコミットできませんでした（" + err.Error() + "）。変更は " + wt + " に残しています")
 		}
 	}
 	// A step that stopped for its commands has committed before: its changes count from its first commit.
 	first := before
-	if log, err := git(bg, wt, "log", "--format=%H", "--fixed-strings", "--grep=Kanbo step "+st.ID, before); err == nil && log != "" {
-		if parent, err := git(bg, wt, "rev-parse", log[strings.LastIndexByte(log, '\n')+1:]+"^"); err == nil {
+	if log, err := h.git(bg, wt, "log", "--format=%H", "--fixed-strings", "--grep=Kanbo step "+st.ID, before); err == nil && log != "" {
+		if parent, err := h.git(bg, wt, "rev-parse", log[strings.LastIndexByte(log, '\n')+1:]+"^"); err == nil {
 			first = parent
 		}
 	}
-	if after, _ := git(bg, wt, "rev-parse", "HEAD"); after != first {
-		stat, _ := git(bg, wt, "diff", "--stat", first, after)
-		diff, _ := git(bg, wt, "diff", first, after)
+	if after, _ := h.git(bg, wt, "rev-parse", "HEAD"); after != first {
+		stat, _ := h.git(bg, wt, "diff", "--stat", first, after)
+		diff, _ := h.git(bg, wt, "diff", first, after)
 		if err := e.Store.SaveStepRun(bg, st.ID, branch, truncate(diff, maxDiff)); err != nil {
 			return err
 		}
 		note = "変更をブランチ " + branch + " にコミットしました（" + t.root + "）。\n" + stat
-		if inAny(t.root, t.env.PushRepos) {
+		if h.under(bg, t.root, t.env.PushRepos) {
 			pctx, cancel := context.WithTimeout(bg, 2*time.Minute)
-			if _, err := git(pctx, wt, "push", "-u", "origin", branch); err != nil {
+			if _, err := h.git(pctx, wt, "push", "-u", "origin", branch); err != nil {
 				note += "\npush はできませんでした（" + err.Error() + "）。"
 			} else {
 				note += "\norigin に push しました。"

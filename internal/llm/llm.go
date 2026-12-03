@@ -55,9 +55,9 @@ func (c *ClaudeCLI) Structured(ctx context.Context, req Request) (Response, erro
 	// Run outside any project so no repository files or CLAUDE.md reach the model.
 	if req.WebSearch {
 		// Search only: no page fetching, no files, no commands. Checked by hand against Claude Code 2.1.
-		return c.run(ctx, req, os.TempDir(), nil, "--tools", "WebSearch", "--allowedTools", "WebSearch")
+		return c.run(ctx, req, os.TempDir(), "", nil, "--tools", "WebSearch", "--allowedTools", "WebSearch")
 	}
-	return c.run(ctx, req, os.TempDir(), nil, "--tools", "")
+	return c.run(ctx, req, os.TempDir(), "", nil, "--tools", "")
 }
 
 // CodeRequest asks an agent to change the files in Dir and report what it did as structured output.
@@ -65,6 +65,9 @@ type CodeRequest struct {
 	Request
 	// Dir is the folder the agent works in. Its file tools cannot reach outside it.
 	Dir string
+	// Distro, when set, is the WSL distribution the agent runs in. Dir is then a Linux path there, and the
+	// CLI used is the one installed in the distribution, with its own login.
+	Distro string
 	// AllowShell also lets it run commands. Commands are not confined to Dir.
 	AllowShell bool
 	// Progress, when set, is called while the agent works with short lines saying what it is doing.
@@ -84,14 +87,14 @@ func (c *ClaudeCLI) Code(ctx context.Context, req CodeRequest) (Response, error)
 	if req.AllowShell {
 		tools += ",Bash"
 	}
-	return c.run(ctx, req.Request, req.Dir, req.Progress, "--permission-mode", "acceptEdits", "--tools", tools, "--allowedTools", tools)
+	return c.run(ctx, req.Request, req.Dir, req.Distro, req.Progress, "--permission-mode", "acceptEdits", "--tools", tools, "--allowedTools", tools)
 }
 
 func (c *ClaudeCLI) CanCode(string) bool { return true }
 
 // run starts the CLI and reads its answer. With progress set, the CLI streams what it does as it goes and
-// the answer is the stream's closing line.
-func (c *ClaudeCLI) run(ctx context.Context, req Request, dir string, progress func(string), toolArgs ...string) (Response, error) {
+// the answer is the stream's closing line. With distro set, the CLI of that WSL distribution is started there.
+func (c *ClaudeCLI) run(ctx context.Context, req Request, dir, distro string, progress func(string), toolArgs ...string) (Response, error) {
 	f, err := os.CreateTemp("", "kanbo-prompt-*.md")
 	if err != nil {
 		return Response{}, err
@@ -102,8 +105,16 @@ func (c *ClaudeCLI) run(ctx context.Context, req Request, dir string, progress f
 		return Response{}, err
 	}
 	f.Close()
+	prompt := f.Name()
+	if distro != "" {
+		// The file is on the Windows side; the CLI in the distribution reads it under its Linux name.
+		out, err := wslCommand(ctx, distro, "", "wslpath", "-a", "-u", prompt).Output()
+		if prompt = strings.TrimSpace(string(out)); err != nil || prompt == "" {
+			return Response{}, fmt.Errorf("claude: WSL (%s) could not be reached", distro)
+		}
+	}
 
-	args := []string{"-p", "--safe-mode", "--no-session-persistence", "--system-prompt-file", f.Name(),
+	args := []string{"-p", "--safe-mode", "--no-session-persistence", "--system-prompt-file", prompt,
 		"--json-schema", req.Schema, "--model", req.Model}
 	if progress == nil {
 		args = append(args, "--output-format", "json")
@@ -112,6 +123,10 @@ func (c *ClaudeCLI) run(ctx context.Context, req Request, dir string, progress f
 	}
 	cmd := exec.CommandContext(ctx, c.Bin, append(args, toolArgs...)...)
 	cmd.Dir = dir
+	if distro != "" {
+		// Through a login shell, so that the CLI is found where the user's profile puts it on PATH.
+		cmd = wslCommand(ctx, distro, dir, "bash", append([]string{"-lc", `exec claude "$@"`, "claude"}, append(args, toolArgs...)...)...)
+	}
 	cmd.Stdin = strings.NewReader(req.Input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -171,6 +186,11 @@ func (c *ClaudeCLI) Status(ctx context.Context) (bool, string) {
 	if err != nil {
 		return false, ""
 	}
+	return authStatus(out)
+}
+
+// authStatus reads what `claude auth status` printed.
+func authStatus(out []byte) (bool, string) {
 	var st struct {
 		LoggedIn         bool   `json:"loggedIn"`
 		AuthMethod       string `json:"authMethod"`
@@ -198,4 +218,29 @@ func firstLine(s string) string {
 		return "(no message)"
 	}
 	return s
+}
+
+// wslCommand prepares a program to run inside a WSL distribution, in dir there (empty: anywhere). The
+// arguments arrive exactly as given.
+func wslCommand(ctx context.Context, distro, dir, name string, args ...string) *exec.Cmd {
+	wsl := []string{"-d", distro}
+	if dir != "" {
+		wsl = append(wsl, "--cd", dir)
+	}
+	cmd := exec.CommandContext(ctx, "wsl.exe", append(append(wsl, "--exec", name), args...)...)
+	// Without this, wsl.exe prints its own messages in UTF-16.
+	cmd.Env = append(os.Environ(), "WSL_UTF8=1")
+	return cmd
+}
+
+// ClaudeStatusIn reads the login state of the Claude CLI installed in a WSL distribution: whether it is
+// there at all, whether it is logged in, and how.
+func ClaudeStatusIn(ctx context.Context, distro string) (installed, loggedIn bool, detail string) {
+	out, err := wslCommand(ctx, distro, "", "bash", "-lc", "command -v claude >/dev/null || exit 127; claude auth status").Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 127 {
+		return false, false, ""
+	}
+	loggedIn, detail = authStatus(out)
+	return true, loggedIn, detail
 }

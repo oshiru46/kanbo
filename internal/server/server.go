@@ -70,6 +70,8 @@ type Server struct {
 	Notifier notify.Notifier
 	// Branches takes in or throws away the work a task left on its branch; nil where steps are not run.
 	Branches Branches
+	// EnvTester tries out an execution environment; nil where steps are not run.
+	EnvTester EnvTester
 	// Restart asks Kanbo to start again from its executable once no work is running; nil where it cannot.
 	Restart func()
 	// Categories are the kinds of work a step can have, for the graph's filter.

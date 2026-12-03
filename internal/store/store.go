@@ -242,6 +242,8 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"environments", "after_merge", "TEXT NOT NULL DEFAULT '[]'"},
 	{"steps", "landed", "TEXT NOT NULL DEFAULT ''"},
 	{"steps", "land_note", "TEXT NOT NULL DEFAULT ''"},
+	{"steps", "action", "TEXT NOT NULL DEFAULT ''"},
+	{"environments", "host_work", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 func migrate(db *sql.DB) error {

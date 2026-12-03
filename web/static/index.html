@@ -266,7 +266,7 @@ function renderLists() {
     <div class="item">
       <div class="row"><small>${esc(w.task_title)}</small><div class="spacer"></div>${pill(STEP_STATE.approval)}</div>
       <div>${esc(w.title)}</div>
-      ${(w.operations || []).length ? opsAsked(w.operations) : `<small class="body">${esc(w.environment_name)} · ${esc(w.repo)}${runNotes(w)}</small>`}
+      ${(w.operations || []).length ? opsAsked(w.operations) : w.action === 'host' ? `<small class="body">${esc(w.environment_name)} · リポジトリのない作業 · この環境でコマンドを実行します</small>` : `<small class="body">${esc(w.environment_name)} · ${esc(w.repo)}${runNotes(w)}</small>`}
       <div class="row" style="margin-top:6px"><button class="primary" data-step-allow="${esc(w.id)}">実行する</button><button data-step-refuse="${esc(w.id)}">見送る</button><button data-open="${esc(w.task_id)}">タスクを見る</button></div>
     </div>`).join('');
   // Finished work Kanbo could not take in by itself: the human decides.
@@ -584,19 +584,23 @@ function renderEnvs() {
         <label class="row" style="gap:5px"><input type="checkbox" data-f="enabled" ${e.enabled ? 'checked' : ''}> 有効</label>
         <label class="row" style="gap:5px"><input type="checkbox" data-f="default" ${e.default ? 'checked' : ''}> 既定にする</label>
       </div>
-      ${e.kind === 'local' ? '' : '<small>この種類の環境では、まだ実行できません。振り分けだけを記録します。</small>'}
+      ${e.kind === 'remote' ? '<small>この種類の環境では、まだ実行できません。振り分けだけを記録します。</small>' : ''}
+      ${e.kind === 'wsl' ? '<small>git もエージェントも WSL の中で動きます。フォルダやリポジトリの場所は、WSL の中のパス（/home/you/src など）で書きます。</small>' : ''}
       <label class="row" style="gap:5px"><input type="checkbox" data-f="auto_run" ${e.auto_run ? 'checked' : ''}> 承認なしで実行する</label>
       <small>オンでも、人から届いた文面を含むタスクは必ず承認待ちになります。</small>
       <label class="row" style="gap:5px"><input type="checkbox" data-f="allow_shell" ${e.allow_shell ? 'checked' : ''}> コマンドの実行を許可する</label>
       <small>テストやビルドを実行できます。コマンドは作業フォルダの外にも届きます。</small>
-      <label class="row" style="gap:5px"><input type="checkbox" data-f="auto_ops" ${e.auto_ops ? 'checked' : ''}> 頼まれた操作を承認なしで実行する</label>
+      <label class="row" style="gap:5px"><input type="checkbox" data-f="host_work" ${e.host_work ? 'checked' : ''}> リポジトリのない作業を実行する</label>
+      <small>「このツールを入れて」「設定を確かめて」のような、リポジトリの変更ではない依頼を、エージェントがこの環境でコマンドを実行してこなします。オフのときは、手順を文章で答えます。コマンドはこの環境のどこにでも届くので、実行の前に承認待ちで止まります（「承認なしで実行する」がオンで、自分で書いた依頼のときを除く）。</small>
+      <label class="row" style="gap:5px"><input type="checkbox" data-f="auto_ops"${e.auto_ops ? 'checked' : ''}> 頼まれた操作を承認なしで実行する</label>
       <small>エージェントは、作業フォルダの外に届くコマンド（ツールのインストールなど）を自分では実行せず、Kanbo に頼みます。オフのときは、コマンドを見て「実行する」か「見送る」を選びます。オンにすると確認なしで実行されます（人から届いた文面を含むタスクは、必ず承認待ちになります）。</small>
       <label class="row" style="gap:5px"><input type="checkbox" data-f="manual_merge" ${e.manual_merge ? 'checked' : ''}> 変更を自動で取り込まない</label>
       <small>オフのとき、タスクのステップがすべて成功すると、変更を元のブランチに自動で取り込みます。衝突などで取り込めないときだけ、タスクの一覧に出ます。</small>
       <label>push してよいリポジトリ（1行に1つ。空なら push しない。push するのは作業用ブランチだけ）<textarea data-f="push_repos" style="min-height:40px" placeholder="例：D:\\workspace\\kanbo">${esc((e.push_repos || []).join('\n'))}</textarea></label>
       <label>取り込んだ後に実行するコマンド（1行に1つ、「リポジトリのフォルダ =&gt; コマンド」の形。空なら何もしない）<textarea data-f="after_merge" style="min-height:40px" placeholder="例：D:\\workspace\\kanbo =&gt; powershell -File scripts\\redeploy.ps1">${esc((e.after_merge || []).map(c => c.repo + ' => ' + c.command).join('\n'))}</textarea></label>
       <small>変更を取り込んだ直後に、そのリポジトリのフォルダで実行します（ビルドや再起動など）。承認は求めません。</small>
-      <div class="row"><div class="spacer"></div><button data-env-save>保存</button><button data-env-delete>削除</button></div>
+      <div class="row"><small>テストは、今の入力内容（保存前でも）で確かめます。エージェントを実際に1回動かすので、1分ほどかかることがあります。</small><div class="spacer"></div><button data-env-test>テスト</button><button data-env-save>保存</button><button data-env-delete>削除</button></div>
+      <div data-env-result aria-live="polite"></div>
     </div>`).join('') || '<div class="empty">実行環境がありません。コーディングのステップは実行先が決まりません。</div>';
 
   const envOptions = id => envs.map(e => `<option value="${esc(e.id)}" ${e.id === id ? 'selected' : ''}>${esc(e.name)}</option>`).join('');
@@ -629,6 +633,17 @@ document.addEventListener('click', e => {
   const env = e.target.closest('[data-env]'), rule = e.target.closest('[data-rule]');
   const run = fn => { showError(null); fn().then(loadEnvs).catch(showError); };
   if (env && e.target.closest('[data-env-save]')) return run(() => api('PUT', '/api/environments/' + encodeURIComponent(env.dataset.env), cardValues(env)));
+  const test = e.target.closest('[data-env-test]');
+  if (env && test) {
+    // The card is not reloaded: the result belongs to what is typed in it, saved or not.
+    const box = env.querySelector('[data-env-result]');
+    showError(null); test.disabled = true; box.innerHTML = '<small>テスト中…</small>';
+    return api('POST', '/api/environments/test', cardValues(env)).then(r => {
+      const MARK = { ok: ['✓', 'go'], warn: ['注意', 'wait'], fail: ['✕', 'bad'], skip: ['–', ''] };
+      box.innerHTML = `<div class="envtest"><b>${r.ok ? 'この環境でコーディングのステップを実行できます。' : '直すところがあります（✕ の項目）。'}</b>`
+        + r.checks.map(c => `<div class="row" style="align-items:flex-start">${pill(MARK[c.status] || [c.status, ''])}<span style="flex:1"><b>${esc(c.name)}</b><br><small>${esc(c.detail)}</small></span></div>`).join('') + '</div>';
+    }).catch(err => { box.innerHTML = ''; showError(err); }).finally(() => { test.disabled = false; });
+  }
   if (env && e.target.closest('[data-env-delete]')) return run(() => api('DELETE', '/api/environments/' + encodeURIComponent(env.dataset.env), {}));
   if (rule && e.target.closest('[data-rule-save]')) return run(() => api('PUT', '/api/rules/' + encodeURIComponent(rule.dataset.rule), cardValues(rule)));
   if (rule && e.target.closest('[data-rule-delete]')) return run(() => api('DELETE', '/api/rules/' + encodeURIComponent(rule.dataset.rule), {}));

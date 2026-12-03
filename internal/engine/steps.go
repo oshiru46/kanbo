@@ -40,20 +40,22 @@ const maxPlanParts = 6
 
 // workAnswer is the model's answer to the work prompt: either a direct result or a plan.
 type workAnswer struct {
-	Category   string    `json:"category"`
-	Repo       string    `json:"repo"`
-	Plan       []planOut `json:"plan"`
-	DueDate    string    `json:"due_date"`
-	Deadline   string    `json:"deadline"`
-	DueReason  string    `json:"due_reason"`
-	UserAction bool      `json:"user_action"`
-	Title      string    `json:"title"`
-	Summary    string    `json:"summary"`
-	Research   string    `json:"research"`
-	DraftReply string    `json:"draft_reply"`
-	Question   string    `json:"question"`
-	Options    []string  `json:"question_options"`
-	Remember   []struct {
+	Category    string    `json:"category"`
+	Repo        string    `json:"repo"`
+	Environment string    `json:"environment"`
+	EnvAction   string    `json:"environment_action"`
+	Plan        []planOut `json:"plan"`
+	DueDate     string    `json:"due_date"`
+	Deadline    string    `json:"deadline"`
+	DueReason   string    `json:"due_reason"`
+	UserAction  bool      `json:"user_action"`
+	Title       string    `json:"title"`
+	Summary     string    `json:"summary"`
+	Research    string    `json:"research"`
+	DraftReply  string    `json:"draft_reply"`
+	Question    string    `json:"question"`
+	Options     []string  `json:"question_options"`
+	Remember    []struct {
 		Text     string `json:"text"`
 		Replaces string `json:"replaces"`
 	} `json:"remember"`
@@ -66,6 +68,8 @@ type planOut struct {
 	Instructions string `json:"instructions"`
 	Resource     string `json:"resource"`
 	Repo         string `json:"repo"`
+	Environment  string `json:"environment"`
+	EnvAction    string `json:"environment_action"`
 	DependsOn    []struct {
 		Key  string `json:"key"`
 		Need string `json:"need"`
@@ -85,7 +89,7 @@ func planParts(plan []planOut) []store.PlanPart {
 		}
 		keys[key] = true
 		part := store.PlanPart{Key: key, Title: truncate(title, 60), Category: category(p.Category),
-			Instructions: strings.TrimSpace(p.Instructions), Resource: truncate(strings.ToLower(strings.TrimSpace(p.Resource)), 40)}
+			Instructions: strings.TrimSpace(p.Instructions), Resource: truncate(strings.ToLower(strings.TrimSpace(p.Resource)), 40), Action: envAction(p.EnvAction)}
 		if part.Category == store.CategoryCoding {
 			part.Repo = strings.TrimSpace(p.Repo)
 			// Steps working in the same repository must not run at once, whether or not the plan said so.
@@ -211,12 +215,23 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 		return err
 	}
 	if parts := planParts(out.Plan); len(parts) >= 2 && strings.TrimSpace(out.Question) == "" {
+		named := map[string]string{} // the environment each part names, for the parts that work in one
+		for _, p := range out.Plan {
+			if key := strings.TrimSpace(p.Key); named[key] == "" {
+				named[key] = p.Environment
+			}
+		}
 		for i, p := range parts {
-			if p.Category == store.CategoryCoding {
+			if p.Action != "" {
+				routeAction(&parts[i], envs, named[p.Key])
+			} else if p.Category == store.CategoryCoding {
 				parts[i].Route = store.PickRoute(envs, rules, p.Title+"\n"+p.Instructions, p.Repo)
 			}
 		}
 		return e.Store.CreatePlan(ctx, root.ID, category(out.Category), parts)
+	}
+	if part, ok := e.envPart(envs, out); ok {
+		return e.Store.CreatePlan(ctx, root.ID, category(out.Category), []store.PlanPart{part})
 	}
 	if part, ok := e.runPart(ctx, envs, rules, out); ok {
 		return e.Store.CreatePlan(ctx, root.ID, store.CategoryCoding, []store.PlanPart{part})
@@ -342,7 +357,22 @@ func (e *Engine) step(ctx context.Context, stepID string) error {
 	// A coding step that can really run does so in its environment, once the human allowed it (or the
 	// environment is set to run without asking). Otherwise it is answered in writing, saying why.
 	notRun := ""
-	if st.Category == store.CategoryCoding && st.Repo != "" {
+	// A step that works in an environment without a repository: Kanbo looks at the environment itself, or
+	// the agent runs commands there once the human allowed it. Where it may not, it is answered in writing.
+	switch st.Action {
+	case store.ActionCheck:
+		return e.checkStep(ctx, st)
+	case store.ActionHost:
+		t, why := e.hostTarget(ctx, st)
+		if why == "" {
+			if needsApproval(t.env, st, d.Sources) {
+				return e.Store.HoldStep(ctx, st.ID)
+			}
+			return e.runHost(ctx, st, t, in)
+		}
+		notRun = "\n\n（コマンドは実行していません。文章での案です。理由：" + why + "）"
+	}
+	if st.Action == "" && st.Category == store.CategoryCoding && st.Repo != "" {
 		t, why := e.target(ctx, st.Repo, st.EnvID, st.Agent)
 		if why == "" {
 			if needsApproval(t.env, st, d.Sources) {
@@ -406,6 +436,7 @@ func (e *Engine) answer(ctx context.Context, d store.TaskDetail, results []stepR
 		PastTasks        []pastTask    `json:"past_tasks"`
 		StepResults      []stepResult  `json:"step_results"`
 		Workspaces       []workspace   `json:"workspaces"`
+		Environments     []envIn       `json:"environments"`
 		Memory           []memoryIn    `json:"memory"`
 	}{Today: e.today(), MayPlan: results == nil, Due: d.Task.Due, DueSetBy: dueSetBy(d.Task),
 		Title: d.Task.Title, NeedsReply: d.Task.NeedsReply, Sources: []sourceInput{}, Conversation: []msg{},
@@ -418,11 +449,12 @@ func (e *Engine) answer(ctx context.Context, d store.TaskDetail, results []stepR
 	if err != nil {
 		return workAnswer{}, err
 	}
+	in.Environments = e.environmentsIn(envs)
 	in.Workspaces = []workspace{}
 	for _, env := range envs {
 		for _, dir := range env.Workdirs {
 			if env.Enabled {
-				runs := e.Coder != nil && e.WorkRoot != "" && env.Kind == store.EnvLocal
+				runs := e.Coder != nil && e.WorkRoot != "" && env.Kind != store.EnvRemote
 				in.Workspaces = append(in.Workspaces, workspace{dir, env.Name, runs})
 			}
 		}

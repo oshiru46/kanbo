@@ -1,0 +1,234 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"kanbo/internal/store"
+)
+
+// host is where a coding step's repository lives and where its git, its commands and its agent run: this
+// machine, or a WSL distribution on it. In a distribution every path is a Linux path there, and nothing of
+// the step touches the Windows side.
+type host struct {
+	distro string // empty: this machine
+}
+
+func hostOf(env store.Environment) host {
+	if env.Kind == store.EnvWSL {
+		return host{distro: env.Target}
+	}
+	return host{}
+}
+
+func (h host) local() bool { return h.distro == "" }
+
+// command prepares name to run in dir (empty: anywhere) with extra environment variables, as NAME=value.
+func (h host) command(ctx context.Context, dir string, env []string, name string, args ...string) *exec.Cmd {
+	if h.local() {
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Dir, cmd.Env = dir, append(os.Environ(), env...)
+		return cmd
+	}
+	// --exec starts the program directly, so the arguments arrive exactly as given, whatever they contain.
+	wsl := []string{"-d", h.distro}
+	if dir != "" {
+		wsl = append(wsl, "--cd", dir)
+	}
+	cmd := exec.CommandContext(ctx, "wsl.exe", append(append(wsl, "--exec", name), args...)...)
+	// WSLENV names the variables that are handed on into the distribution. WSL_UTF8 keeps wsl.exe's own
+	// messages from coming out as UTF-16.
+	names := []string{}
+	if cur := os.Getenv("WSLENV"); cur != "" {
+		names = append(names, cur)
+	}
+	for _, kv := range env {
+		if i := strings.IndexByte(kv, '='); i > 0 {
+			names = append(names, kv[:i])
+		}
+	}
+	cmd.Env = append(append(os.Environ(), env...), "WSL_UTF8=1", "WSLENV="+strings.Join(names, ":"))
+	return cmd
+}
+
+// output runs a program on the host and returns its standard output, trimmed.
+func (h host) output(ctx context.Context, name string, args ...string) (string, error) {
+	b, err := h.command(ctx, "", nil, name, args...).Output()
+	return strings.TrimSpace(string(b)), err
+}
+
+// git runs one git command in dir and returns its standard output.
+func (h host) git(ctx context.Context, dir string, args ...string) (string, error) {
+	// Never wait for a password on a terminal nobody is looking at.
+	cmd := h.command(ctx, "", []string{"GIT_TERMINAL_PROMPT=0"}, "git", append([]string{"-C", dir, "-c", "core.quotepath=false"}, args...)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if i := strings.LastIndexByte(msg, '\n'); i >= 0 {
+			msg = msg[i+1:]
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("git %s: %s", args[0], msg)
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+// gitAll runs one git command and returns everything it printed, which is where git explains a failed merge.
+func (h host) gitAll(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := h.command(ctx, "", []string{"GIT_TERMINAL_PROMPT=0", "LC_ALL=C"}, "git", append([]string{"-C", dir, "-c", "core.quotepath=false"}, args...)...)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := cmd.Run()
+	return strings.TrimSpace(out.String()), err
+}
+
+// git runs one git command on this machine.
+func git(ctx context.Context, dir string, args ...string) (string, error) {
+	return host{}.git(ctx, dir, args...)
+}
+
+// isDir reports whether path is a folder on the host.
+func (h host) isDir(ctx context.Context, p string) bool {
+	if h.local() {
+		fi, err := os.Stat(p)
+		return err == nil && fi.IsDir()
+	}
+	return h.command(ctx, "", nil, "test", "-d", p).Run() == nil
+}
+
+// under reports whether p lies in one of the folders. Symbolic links are resolved first, so a link inside
+// an allowed folder cannot lead out of it.
+func (h host) under(ctx context.Context, p string, dirs []string) bool {
+	if h.local() {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			p = real
+		}
+		for _, d := range dirs {
+			if real, err := filepath.EvalSymlinks(d); err == nil {
+				d = real
+			}
+			if store.Under(p, d) {
+				return true
+			}
+		}
+		return false
+	}
+	// Only full Linux paths: a relative one would be read from wherever wsl.exe happens to start.
+	paths := []string{}
+	for _, d := range append([]string{p}, dirs...) {
+		if d = strings.TrimSpace(d); !strings.HasPrefix(d, "/") {
+			if len(paths) == 0 {
+				return false
+			}
+			continue
+		}
+		paths = append(paths, d)
+	}
+	if len(paths) < 2 {
+		return false
+	}
+	// One call for all of them. Names are told apart exactly: Linux does.
+	out, err := h.command(ctx, "", nil, "realpath", append([]string{"-z", "-m", "--"}, paths...)...).Output()
+	real := strings.Split(strings.TrimRight(string(out), "\x00"), "\x00")
+	if err != nil || len(real) != len(paths) {
+		return false
+	}
+	for _, d := range real[1:] {
+		if real[0] == d || strings.HasPrefix(real[0], strings.TrimRight(d, "/")+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// removeAll deletes a folder and what is in it.
+func (h host) removeAll(ctx context.Context, p string) {
+	if h.local() {
+		os.RemoveAll(p)
+		return
+	}
+	if strings.HasPrefix(p, "/") {
+		h.command(ctx, "", nil, "rm", "-rf", "--", p).Run()
+	}
+}
+
+// workDir is the folder a step's worktree is put in. On this machine that is under localRoot; in a
+// distribution it is under the user's home folder there, where git and the agent reach it quickly.
+func (h host) workDir(ctx context.Context, localRoot, stepID string) (string, error) {
+	if h.local() {
+		return filepath.Join(localRoot, stepID), nil
+	}
+	home, err := h.output(ctx, "sh", "-c", `printf %s "$HOME"`)
+	if err != nil || !strings.HasPrefix(home, "/") {
+		return "", errors.New("WSL のホームフォルダが分かりません")
+	}
+	return path.Join(home, ".kanbo", "worktrees", stepID), nil
+}
+
+// clean brings a path git printed into the host's own form.
+func (h host) clean(p string) string {
+	if h.local() {
+		return filepath.FromSlash(p)
+	}
+	return p
+}
+
+// shell names the shell commands are run with, so the agent writes them for it.
+func (h host) shell() string {
+	switch {
+	case !h.local():
+		return "bash"
+	case runtime.GOOS == "windows":
+		return "Windows PowerShell"
+	}
+	return "sh"
+}
+
+// runCommand runs one command line in dir and returns what it printed and how it ended.
+// env are extra environment variables, as NAME=value.
+func (h host) runCommand(ctx context.Context, dir, command string, env ...string) (output string, exitCode int) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	var cmd *exec.Cmd
+	switch {
+	case !h.local():
+		// A login shell, so that what the user's profile puts on PATH is found.
+		cmd = h.command(ctx, dir, env, "bash", "-lc", command)
+	case runtime.GOOS == "windows":
+		// Output as UTF-8, and the command's own failure as the exit code.
+		cmd = h.command(ctx, dir, env, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+			"[Console]::OutputEncoding=[Text.Encoding]::UTF8\n"+command+"\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }")
+	default:
+		cmd = h.command(ctx, dir, env, "sh", "-c", command)
+	}
+	cmd.WaitDelay = 5 * time.Second // do not hang on a child that keeps the output open
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := cmd.Run()
+	output = strings.TrimSpace(strings.ToValidUTF8(out.String(), "?"))
+	if r := []rune(output); len(r) > maxOpOutput {
+		output = "…" + string(r[len(r)-maxOpOutput:])
+	}
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return output, 0
+	case ctx.Err() != nil:
+		return strings.TrimSpace(output + "\n（時間切れで打ち切りました）"), -1
+	case errors.As(err, &exit):
+		return output, exit.ExitCode()
+	}
+	return strings.TrimSpace(output + "\n（実行できませんでした：" + err.Error() + "）"), -1
+}

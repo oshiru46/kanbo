@@ -44,6 +44,12 @@ const (
 
 const JobStep = "step"
 
+// What a step does in its environment when it is not about a repository.
+const (
+	ActionCheck = "check" // look whether the environment is fit to run steps
+	ActionHost  = "host"  // run commands in the environment, outside any repository
+)
+
 type Dep struct {
 	Step string `json:"step"`
 	Need string `json:"need"`
@@ -71,6 +77,9 @@ type Step struct {
 	Agent string `json:"agent"`
 	// Approved is set once the human allowed the step to run in its environment.
 	Approved bool `json:"approved"`
+	// Action marks a step that works in its environment rather than in a repository: ActionCheck looks
+	// whether the environment is fit to run steps, ActionHost runs commands there. Empty for all others.
+	Action string `json:"action"`
 	// Branch is the work branch the step committed to and Diff what it changed there. Both are empty for
 	// a step that changed nothing.
 	Branch string `json:"branch"`
@@ -91,13 +100,13 @@ func (s Step) terminal() bool {
 	return s.State == StepDone || s.State == StepFailed || s.State == StepSkipped || s.State == StepCancelled
 }
 
-const stepCols = `id,task_id,rev,seq,kind,title,category,instructions,depends,resource,state,result,error,created_at,started_at,finished_at,repo,env_id,env_note,agent,approved,branch,diff,landed,land_note`
+const stepCols = `id,task_id,rev,seq,kind,title,category,instructions,depends,resource,state,result,error,created_at,started_at,finished_at,repo,env_id,env_note,agent,approved,branch,diff,landed,land_note,action`
 
 func scanStep(row interface{ Scan(...any) error }) (Step, error) {
 	var s Step
 	var deps string
 	err := row.Scan(&s.ID, &s.TaskID, &s.Rev, &s.Seq, &s.Kind, &s.Title, &s.Category, &s.Instructions, &deps, &s.Resource,
-		&s.State, &s.Result, &s.Error, &s.CreatedAt, &s.StartedAt, &s.FinishedAt, &s.Repo, &s.EnvID, &s.EnvNote, &s.Agent, &s.Approved, &s.Branch, &s.Diff, &s.Landed, &s.LandNote)
+		&s.State, &s.Result, &s.Error, &s.CreatedAt, &s.StartedAt, &s.FinishedAt, &s.Repo, &s.EnvID, &s.EnvNote, &s.Agent, &s.Approved, &s.Branch, &s.Diff, &s.Landed, &s.LandNote, &s.Action)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, ErrNotFound
 	}
@@ -147,9 +156,9 @@ func (s *Store) ListSteps(ctx context.Context, taskID string) ([]Step, error) {
 
 func insertStep(ctx context.Context, tx *sql.Tx, st Step) error {
 	deps, _ := json.Marshal(st.Depends)
-	_, err := tx.ExecContext(ctx, `INSERT INTO steps(`+stepCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := tx.ExecContext(ctx, `INSERT INTO steps(`+stepCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		st.ID, st.TaskID, st.Rev, st.Seq, st.Kind, st.Title, st.Category, st.Instructions, string(deps), st.Resource,
-		st.State, st.Result, st.Error, st.CreatedAt, st.StartedAt, st.FinishedAt, st.Repo, st.EnvID, st.EnvNote, st.Agent, st.Approved, st.Branch, st.Diff, st.Landed, st.LandNote)
+		st.State, st.Result, st.Error, st.CreatedAt, st.StartedAt, st.FinishedAt, st.Repo, st.EnvID, st.EnvNote, st.Agent, st.Approved, st.Branch, st.Diff, st.Landed, st.LandNote, st.Action)
 	return err
 }
 
@@ -213,6 +222,8 @@ type PlanPart struct {
 	Instructions string
 	Resource     string
 	Repo         string
+	// Action is ActionCheck or ActionHost for a part that works in an environment; Route then names it.
+	Action string
 	// Route is where the rules send the part; set for coding parts only.
 	Route Route
 	Deps  []PlanDep
@@ -248,7 +259,7 @@ func (s *Store) CreatePlan(ctx context.Context, rootID, category string, parts [
 			Category: category, Depends: []Dep{}, State: StepPending, CreatedAt: now}
 		for i, p := range parts {
 			st := Step{ID: ids[p.Key], TaskID: t.ID, Rev: root.Rev, Seq: i + 1, Kind: StepPart, Title: p.Title, Category: p.Category,
-				Instructions: p.Instructions, Resource: p.Resource, Repo: p.Repo, EnvID: p.Route.EnvID, EnvNote: p.Route.Note, Agent: p.Route.Agent,
+				Instructions: p.Instructions, Resource: p.Resource, Repo: p.Repo, EnvID: p.Route.EnvID, EnvNote: p.Route.Note, Agent: p.Route.Agent, Action: p.Action,
 				Depends: []Dep{}, State: StepPending, CreatedAt: now}
 			for _, d := range p.Deps {
 				if id, ok := ids[d.Key]; ok && d.Key != p.Key {

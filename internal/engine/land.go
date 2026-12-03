@@ -1,13 +1,9 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,24 +26,14 @@ var (
 	landMu sync.Mutex
 )
 
-// gitAll runs one git command and returns everything it printed, which is where git explains a failed merge.
-func gitAll(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "-c", "core.quotepath=false"}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err := cmd.Run()
-	return strings.TrimSpace(out.String()), err
-}
-
-func hasBranch(ctx context.Context, root, branch string) bool {
-	_, err := git(ctx, root, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+func hasBranch(ctx context.Context, h host, root, branch string) bool {
+	_, err := h.git(ctx, root, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
 	return err == nil
 }
 
 // inUse reports whether a worktree has the branch checked out: a step is working on it right now.
-func inUse(ctx context.Context, root, branch string) bool {
-	list, _ := git(ctx, root, "worktree", "list", "--porcelain")
+func inUse(ctx context.Context, h host, root, branch string) bool {
+	list, _ := h.git(ctx, root, "worktree", "list", "--porcelain")
 	for _, line := range strings.Split(list, "\n") {
 		if strings.TrimSpace(line) == "branch refs/heads/"+branch {
 			return true
@@ -59,40 +45,40 @@ func inUse(ctx context.Context, root, branch string) bool {
 // merge takes the work branch into the branch it started from and removes it. On any problem the
 // repository is left as it was. manual is the human asking for it: then a branch whose origin is unknown
 // goes into whatever the repository has checked out.
-func merge(ctx context.Context, root, branch string, manual bool) (into string, err error) {
-	if !hasBranch(ctx, root, branch) {
+func merge(ctx context.Context, h host, root, branch string, manual bool) (into string, err error) {
+	if !hasBranch(ctx, h, root, branch) {
 		return "", errGone
 	}
-	if inUse(ctx, root, branch) {
+	if inUse(ctx, h, root, branch) {
 		return "", errors.New("このブランチでは、まだステップが作業中です")
 	}
-	base, _ := git(ctx, root, "config", "--get", "branch."+branch+"."+baseKey)
-	cur, _ := git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
+	base, _ := h.git(ctx, root, "config", "--get", "branch."+branch+"."+baseKey)
+	cur, _ := h.git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if base == "" {
 		if !manual || cur == "" {
 			return "", errors.New("取り込み先のブランチが分かりません")
 		}
 		base = cur
 	}
-	if !hasBranch(ctx, root, base) {
+	if !hasBranch(ctx, h, root, base) {
 		return "", errors.New("取り込み先のブランチ " + base + " がもうありません")
 	}
 	if cur != base {
 		// The target is not checked out, so no files change: it can only be moved forward.
-		if _, err := git(ctx, root, "fetch", ".", "refs/heads/"+branch+":refs/heads/"+base); err != nil {
+		if _, err := h.git(ctx, root, "fetch", ".", "refs/heads/"+branch+":refs/heads/"+base); err != nil {
 			at := "ブランチ " + cur
 			if cur == "" {
 				at = "特定のコミット"
 			}
 			return "", errors.New("リポジトリは今 " + at + " を開いていて、取り込み先の " + base + " には別の変更が入っています。" + base + " に切り替えてから取り込んでください")
 		}
-	} else if _, err := gitAll(ctx, root, "merge", "--ff-only", branch); err != nil {
+	} else if _, err := h.gitAll(ctx, root, "merge", "--ff-only", branch); err != nil {
 		// Both sides moved: a merge commit is needed. Like the work commits it is not signed and runs no hooks.
-		out, err := gitAll(ctx, root, "-c", "commit.gpgsign=false", "merge", "--no-ff", "--no-verify", "--no-edit", branch)
+		out, err := h.gitAll(ctx, root, "-c", "commit.gpgsign=false", "merge", "--no-ff", "--no-verify", "--no-edit", branch)
 		if err != nil {
-			conflicts, _ := git(ctx, root, "diff", "--name-only", "--diff-filter=U")
-			if _, e := git(ctx, root, "rev-parse", "--verify", "--quiet", "MERGE_HEAD"); e == nil {
-				git(ctx, root, "merge", "--abort")
+			conflicts, _ := h.git(ctx, root, "diff", "--name-only", "--diff-filter=U")
+			if _, e := h.git(ctx, root, "rev-parse", "--verify", "--quiet", "MERGE_HEAD"); e == nil {
+				h.git(ctx, root, "merge", "--abort")
 			}
 			switch {
 			case conflicts != "":
@@ -106,7 +92,7 @@ func merge(ctx context.Context, root, branch string, manual bool) (into string, 
 			return "", errors.New("git merge に失敗しました（" + out + "）")
 		}
 	}
-	if _, err := git(ctx, root, "branch", "-D", branch); err != nil {
+	if _, err := h.git(ctx, root, "branch", "-D", branch); err != nil {
 		return base, nil // taken in; the leftover branch is harmless
 	}
 	return base, nil
@@ -114,6 +100,7 @@ func merge(ctx context.Context, root, branch string, manual bool) (into string, 
 
 // branchGroup is the steps of a task that committed to the same branch of the same repository.
 type branchGroup struct {
+	h                   host // where the repository is
 	root, branch, envID string
 	ids                 []string
 }
@@ -125,20 +112,26 @@ func (e *Engine) branchGroups(ctx context.Context, taskID string) ([]branchGroup
 	}
 	var groups []branchGroup
 	for _, st := range open {
-		root, err := git(ctx, st.Repo, "rev-parse", "--show-toplevel")
+		// The repository is where the step's environment is. An environment that was removed since leaves
+		// this machine to look on.
+		h := host{}
+		if env, err := e.Store.GetEnvironment(ctx, st.EnvID); err == nil {
+			h = hostOf(env)
+		}
+		root, err := h.git(ctx, st.Repo, "rev-parse", "--show-toplevel")
 		if err != nil {
 			root = "" // the repository is gone
 		} else {
-			root = filepath.FromSlash(root)
+			root = h.clean(root)
 		}
 		found := false
 		for i := range groups {
-			if groups[i].root == root && groups[i].branch == st.Branch {
+			if groups[i].h == h && groups[i].root == root && groups[i].branch == st.Branch {
 				groups[i].ids, found = append(groups[i].ids, st.ID), true
 			}
 		}
 		if !found {
-			groups = append(groups, branchGroup{root, st.Branch, st.EnvID, []string{st.ID}})
+			groups = append(groups, branchGroup{h, root, st.Branch, st.EnvID, []string{st.ID}})
 		}
 	}
 	return groups, nil
@@ -169,7 +162,7 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 		}
 		into, err := "", error(errGone)
 		if g.root != "" {
-			into, err = merge(ctx, g.root, g.branch, manual)
+			into, err = merge(ctx, g.h, g.root, g.branch, manual)
 		}
 		switch {
 		case err == nil:
@@ -196,9 +189,10 @@ func (e *Engine) afterMerge(ctx context.Context, g branchGroup, into string) str
 	if err != nil {
 		return ""
 	}
+	h := g.h
 	command := ""
 	for _, c := range env.AfterMerge {
-		if inAny(g.root, []string{c.Repo}) {
+		if h.under(ctx, g.root, []string{c.Repo}) {
 			command = c.Command
 			break
 		}
@@ -207,10 +201,10 @@ func (e *Engine) afterMerge(ctx context.Context, g branchGroup, into string) str
 		return ""
 	}
 	// The command is about the files in the folder: they changed only if the branch is the one checked out.
-	if cur, _ := git(ctx, g.root, "symbolic-ref", "--quiet", "--short", "HEAD"); cur != into {
+	if cur, _ := h.git(ctx, g.root, "symbolic-ref", "--quiet", "--short", "HEAD"); cur != into {
 		return "。取り込み後のコマンドは実行していません（リポジトリは別のブランチを開いています）"
 	}
-	output, code := runCommand(ctx, g.root, command, "KANBO_URL="+e.BaseURL)
+	output, code := h.runCommand(ctx, g.root, command, "KANBO_URL="+e.BaseURL)
 	if code != 0 {
 		slog.Warn("command after merge failed", "repo", g.root, "exit", code, "output", output)
 		return "。取り込み後のコマンド（" + command + "）は失敗しました（終了コード " + strconv.Itoa(code) + "）：" + lastLines(output, 8)
@@ -238,11 +232,11 @@ func (e *Engine) Discard(ctx context.Context, taskID string) error {
 	}
 	for _, g := range groups {
 		landed, note, activity := store.LandDiscarded, "変更を捨てました", "変更を捨てました："+g.branch
-		if g.root == "" || !hasBranch(ctx, g.root, g.branch) {
+		if g.root == "" || !hasBranch(ctx, g.h, g.root, g.branch) {
 			landed, note, activity = store.LandGone, errGone.Error(), ""
-		} else if inUse(ctx, g.root, g.branch) {
+		} else if inUse(ctx, g.h, g.root, g.branch) {
 			return errors.New("このブランチでは、まだステップが作業中です")
-		} else if _, err := git(ctx, g.root, "branch", "-D", g.branch); err != nil {
+		} else if _, err := g.h.git(ctx, g.root, "branch", "-D", g.branch); err != nil {
 			return err
 		}
 		if err := e.Store.SetLanding(ctx, taskID, g.ids, landed, note, activity); err != nil {
