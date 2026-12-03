@@ -27,6 +27,8 @@ type envIn struct {
 	Kind string `json:"kind"`
 	// CanRunCommands says that a step may run commands there without a repository.
 	CanRunCommands bool `json:"can_run_commands"`
+	// Settings are the settings the secretary may propose to change.
+	Settings envSettings `json:"settings"`
 }
 
 func (e *Engine) hostWorks(env store.Environment) bool {
@@ -38,7 +40,7 @@ func (e *Engine) environmentsIn(envs []store.Environment) []envIn {
 	out := []envIn{}
 	for _, env := range envs {
 		if env.Enabled {
-			out = append(out, envIn{env.Name, env.Kind, e.hostWorks(env)})
+			out = append(out, envIn{env.Name, env.Kind, e.hostWorks(env), settingsOf(env)})
 		}
 	}
 	return out
@@ -51,6 +53,8 @@ func envAction(asked string) string {
 		return store.ActionCheck
 	case "run":
 		return store.ActionHost
+	case "configure":
+		return store.ActionConfig
 	}
 	return ""
 }
@@ -81,6 +85,14 @@ func routeAction(part *store.PlanPart, envs []store.Environment, name string) {
 	if part.Action == store.ActionHost && part.Resource == "" && part.Route.EnvID != "" {
 		part.Resource = "env:" + part.Route.EnvID
 	}
+	if part.Action == store.ActionConfig {
+		// What the human reads before allowing it: each setting as it is and as it would be.
+		for _, env := range envs {
+			if env.ID == part.Route.EnvID {
+				part.Instructions = describeChange(env, part.Change)
+			}
+		}
+	}
 }
 
 // envPart turns a task that was answered without a plan into a plan of one part, when the secretary asked
@@ -92,6 +104,11 @@ func (e *Engine) envPart(envs []store.Environment, out workAnswer) (store.PlanPa
 	}
 	part := store.PlanPart{Key: "env", Title: truncate(strings.TrimSpace(out.Title), 60), Category: category(out.Category), Action: action,
 		Instructions: strings.TrimSpace(out.Summary + "\n\n" + out.Research)}
+	if action == store.ActionConfig {
+		if part.Change = settingsChange(out.Settings); part.Change == "" {
+			return store.PlanPart{}, false
+		}
+	}
 	routeAction(&part, envs, out.Environment)
 	if part.Route.EnvID == "" {
 		return store.PlanPart{}, false // the answer stands as it is, in writing

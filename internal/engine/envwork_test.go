@@ -55,7 +55,7 @@ func TestEnvironmentCheckStep(t *testing.T) {
 		t.Errorf("the agent must really be started, as the environment's agent: %q", coder.lastSpec)
 	}
 	// The secretary is shown the environments, and what was found when it writes the answer.
-	if in := h.llm.calls[1].Input; !strings.Contains(in, `"environments":[{"name":"このPC","kind":"local","can_run_commands":false}]`) {
+	if in := h.llm.calls[1].Input; !strings.Contains(in, `"environments":[{"name":"このPC","kind":"local","can_run_commands":false,"settings":{`) {
 		t.Errorf("the secretary must be shown the environments: %s", in)
 	}
 	if in := h.llm.calls[len(h.llm.calls)-1].Input; !strings.Contains(in, "[OK] エージェントを動かす") {

@@ -40,21 +40,22 @@ const maxPlanParts = 6
 
 // workAnswer is the model's answer to the work prompt: either a direct result or a plan.
 type workAnswer struct {
-	Category    string    `json:"category"`
-	Repo        string    `json:"repo"`
-	Environment string    `json:"environment"`
-	EnvAction   string    `json:"environment_action"`
-	Plan        []planOut `json:"plan"`
-	DueDate     string    `json:"due_date"`
-	Deadline    string    `json:"deadline"`
-	DueReason   string    `json:"due_reason"`
-	UserAction  bool      `json:"user_action"`
-	Title       string    `json:"title"`
-	Summary     string    `json:"summary"`
-	Research    string    `json:"research"`
-	DraftReply  string    `json:"draft_reply"`
-	Question    string    `json:"question"`
-	Options     []string  `json:"question_options"`
+	Category    string          `json:"category"`
+	Repo        string          `json:"repo"`
+	Environment string          `json:"environment"`
+	EnvAction   string          `json:"environment_action"`
+	Settings    []settingChange `json:"environment_settings"`
+	Plan        []planOut       `json:"plan"`
+	DueDate     string          `json:"due_date"`
+	Deadline    string          `json:"deadline"`
+	DueReason   string          `json:"due_reason"`
+	UserAction  bool            `json:"user_action"`
+	Title       string          `json:"title"`
+	Summary     string          `json:"summary"`
+	Research    string          `json:"research"`
+	DraftReply  string          `json:"draft_reply"`
+	Question    string          `json:"question"`
+	Options     []string        `json:"question_options"`
 	Remember    []struct {
 		Text     string `json:"text"`
 		Replaces string `json:"replaces"`
@@ -62,14 +63,15 @@ type workAnswer struct {
 }
 
 type planOut struct {
-	Key          string `json:"key"`
-	Title        string `json:"title"`
-	Category     string `json:"category"`
-	Instructions string `json:"instructions"`
-	Resource     string `json:"resource"`
-	Repo         string `json:"repo"`
-	Environment  string `json:"environment"`
-	EnvAction    string `json:"environment_action"`
+	Key          string          `json:"key"`
+	Title        string          `json:"title"`
+	Category     string          `json:"category"`
+	Instructions string          `json:"instructions"`
+	Resource     string          `json:"resource"`
+	Repo         string          `json:"repo"`
+	Environment  string          `json:"environment"`
+	EnvAction    string          `json:"environment_action"`
+	Settings     []settingChange `json:"environment_settings"`
 	DependsOn    []struct {
 		Key  string `json:"key"`
 		Need string `json:"need"`
@@ -90,6 +92,12 @@ func planParts(plan []planOut) []store.PlanPart {
 		keys[key] = true
 		part := store.PlanPart{Key: key, Title: truncate(title, 60), Category: category(p.Category),
 			Instructions: strings.TrimSpace(p.Instructions), Resource: truncate(strings.ToLower(strings.TrimSpace(p.Resource)), 40), Action: envAction(p.EnvAction)}
+		if part.Action == store.ActionConfig {
+			// Without anything to set it is an ordinary part, answered in writing.
+			if part.Change = settingsChange(p.Settings); part.Change == "" {
+				part.Action = ""
+			}
+		}
 		if part.Category == store.CategoryCoding {
 			part.Repo = strings.TrimSpace(p.Repo)
 			// Steps working in the same repository must not run at once, whether or not the plan said so.
@@ -362,6 +370,8 @@ func (e *Engine) step(ctx context.Context, stepID string) error {
 	switch st.Action {
 	case store.ActionCheck:
 		return e.checkStep(ctx, st)
+	case store.ActionConfig:
+		return e.configStep(ctx, st, d.Sources)
 	case store.ActionHost:
 		t, why := e.hostTarget(ctx, st)
 		if why == "" {

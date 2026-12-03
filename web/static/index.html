@@ -266,8 +266,8 @@ function renderLists() {
     <div class="item">
       <div class="row"><small>${esc(w.task_title)}</small><div class="spacer"></div>${pill(STEP_STATE.approval)}</div>
       <div>${esc(w.title)}</div>
-      ${(w.operations || []).length ? opsAsked(w.operations) : w.action === 'host' ? `<small class="body">${esc(w.environment_name)} · リポジトリのない作業 · この環境でコマンドを実行します</small>` : `<small class="body">${esc(w.environment_name)} · ${esc(w.repo)}${runNotes(w)}</small>`}
-      <div class="row" style="margin-top:6px"><button class="primary" data-step-allow="${esc(w.id)}">実行する</button><button data-step-refuse="${esc(w.id)}">見送る</button><button data-open="${esc(w.task_id)}">タスクを見る</button></div>
+      ${(w.operations || []).length ? opsAsked(w.operations) : w.action === 'config' ? `<small class="body" style="white-space:pre-wrap">${esc(w.instructions)}</small>` : w.action === 'host' ? `<small class="body">${esc(w.environment_name)} · リポジトリのない作業 · この環境でコマンドを実行します</small>` : `<small class="body">${esc(w.environment_name)} · ${esc(w.repo)}${runNotes(w)}</small>`}
+      <div class="row" style="margin-top:6px"><button class="primary" data-step-allow="${esc(w.id)}">${w.action === 'config' ? '設定を変える' : '実行する'}</button><button data-step-refuse="${esc(w.id)}">見送る</button><button data-open="${esc(w.task_id)}">タスクを見る</button></div>
     </div>`).join('');
   // Finished work Kanbo could not take in by itself: the human decides.
   const branches = (state.open_branches || []).map(b => `
