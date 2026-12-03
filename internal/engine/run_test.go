@@ -67,7 +67,10 @@ func newRepo(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// The tests compare file contents byte for byte, so git must not convert line endings (Git for Windows
+	// does by default).
 	for _, args := range [][]string{{"init", "-q"}, {"config", "user.name", "Test"}, {"config", "user.email", "test@example.invalid"},
+		{"config", "core.autocrlf", "false"},
 		{"add", "-A"}, {"-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "first"}} {
 		if _, err := git(context.Background(), dir, args...); err != nil {
 			t.Fatal(err)
