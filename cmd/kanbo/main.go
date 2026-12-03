@@ -168,6 +168,15 @@ func run(port, dbPath, triageAgent, workAgent, notice string) (restart bool, err
 		close(reminderDone)
 	} else {
 		notifier = toast
+		// A step waiting for the human in herdr is worth a notification of its own.
+		eng.Notify = func(title, body string) {
+			if on, err := st.GetSetting(ctx, store.SettingNotifications); err != nil || on == "off" {
+				return
+			}
+			if err := toast.Notify(ctx, title, body, "http://127.0.0.1:"+port); err != nil {
+				slog.Warn("notify", "err", err)
+			}
+		}
 		rem := &notify.Reminder{Store: st, Notifier: toast, BaseURL: "http://127.0.0.1:" + port, Now: time.Now}
 		// A change may be a new question: look at once instead of waiting for the next minute.
 		eng.OnChange = func() { hub.Notify(); rem.Wake() }

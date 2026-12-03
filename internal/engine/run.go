@@ -3,9 +3,11 @@ package engine
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"kanbo/internal/llm"
@@ -21,6 +23,13 @@ var codePrompt string
 
 // How much of a step's diff is kept for the screen.
 const maxDiff = 60000
+
+// How much longer a run in herdr may take than a headless one: the agent may stop at a question there and
+// wait for the human to answer it.
+const herdrWait = 40 * time.Minute
+
+// The herdr work folders in use, so that two steps never share one.
+var herdrDirs sync.Map
 
 // runTarget is where and how a coding step really runs.
 type runTarget struct {
@@ -98,7 +107,31 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	if err != nil {
 		return err
 	}
-	lease := e.CodeTimeout + 2*time.Minute
+	// What happens during the run is kept as a log the human can follow while it is going.
+	say := func(line string) {
+		if err := e.Store.AppendStepLog(bg, st.ID, line); err != nil {
+			slog.Warn("step log", "err", err)
+		}
+		e.OnChange()
+	}
+	h, limit := t.h, e.CodeTimeout
+	// Where the environment asks for it and herdr is up, the agent works in a herdr workspace the human can
+	// watch, and may have to wait there for the human's answer. Otherwise it runs headless, as always.
+	var inHerdr *llm.HerdrRun
+	if t.env.Herdr {
+		switch installed, running, _ := e.herdrStatus(ctx, h.distro); {
+		case running:
+			inHerdr = &llm.HerdrRun{Label: "Kanbo: " + truncate(st.Title, 40), Blocked: func(what string) {
+				e.notify("Kanbo：herdr で入力待ちです", st.Title+"："+what)
+			}}
+			limit += herdrWait
+		case installed:
+			say("herdr が起動していないため、画面なしで実行します。herdr を起動しておくと、次からは herdr で実行します")
+		default:
+			say("herdr が見つからないため、画面なしで実行します")
+		}
+	}
+	lease := limit + 2*time.Minute
 	for _, o := range ops {
 		if o.State == store.OpAllowed {
 			lease += opTimeout
@@ -109,8 +142,18 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	}
 	// One work branch per task: its steps never run at once (they share the repository as a resource), so
 	// each one builds on what the earlier ones committed.
-	h, branch := t.h, "kanbo/"+st.TaskID
+	branch := "kanbo/" + st.TaskID
 	wt, err := h.workDir(ctx, e.WorkRoot, st.ID)
+	if inHerdr != nil {
+		// An interactive agent asks whether it may trust a folder it has not seen. One folder per
+		// repository, used again for every step, means the human answers that once per repository.
+		if wt, err = h.herdrDir(ctx, e.WorkRoot, t.root); err == nil {
+			if _, busy := herdrDirs.LoadOrStore(h.distro+"\n"+wt, true); busy {
+				return errors.New("another step is working in this repository's herdr folder") // tried again later
+			}
+			defer herdrDirs.Delete(h.distro + "\n" + wt)
+		}
+	}
 	if err != nil {
 		return fail("作業用のフォルダを用意できませんでした（" + err.Error() + "）")
 	}
@@ -121,13 +164,6 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	add := []string{"worktree", "add", "-b", branch, wt, "HEAD"}
 	if existed {
 		add = []string{"worktree", "add", wt, branch}
-	}
-	// What happens during the run is kept as a log the human can follow while it is going.
-	say := func(line string) {
-		if err := e.Store.AppendStepLog(bg, st.ID, line); err != nil {
-			slog.Warn("step log", "err", err)
-		}
-		e.OnChange()
 	}
 	say("作業用フォルダを用意します（ブランチ " + branch + "）")
 	if _, err := h.git(ctx, t.root, add...); err != nil {
@@ -141,6 +177,18 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	}
 	before, err := h.git(ctx, wt, "rev-parse", "HEAD")
 	keep := false // keep the worktree: it holds changes that could not be committed
+	// kept is where changes that could not be committed stay. The herdr folder is used again by the next
+	// step in the repository, so there they are moved aside first.
+	kept := func() string {
+		if inHerdr == nil {
+			return wt
+		}
+		aside := wt + "-" + st.ID
+		if _, err := h.git(bg, t.root, "worktree", "move", wt, aside); err != nil {
+			return wt
+		}
+		return aside
+	}
 	defer func() {
 		if keep {
 			return
@@ -179,9 +227,9 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 		FailureReason string         `json:"failure_reason"`
 		Commands      []askedCommand `json:"commands"`
 	}
-	err = e.traced(ctx, "run", "", st.TaskID, t.agent, in, &out, e.CodeTimeout, func(ctx context.Context, in string) (llm.Response, error) {
+	err = e.traced(ctx, "run", "", st.TaskID, t.agent, in, &out, limit, func(ctx context.Context, in string) (llm.Response, error) {
 		return e.Coder.Code(ctx, llm.CodeRequest{Request: llm.Request{System: codePrompt, Input: in, Schema: codeSchema, Model: t.agent},
-			Dir: wt, Distro: h.distro, AllowShell: t.env.AllowShell, Progress: say})
+			Dir: wt, Distro: h.distro, AllowShell: t.env.AllowShell, Progress: say, Herdr: inHerdr})
 	})
 	if err != nil {
 		return err
@@ -193,12 +241,12 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	say("エージェントの作業が終わりました。変更を記録します")
 	if _, err := h.git(bg, wt, "add", "-A"); err != nil {
 		keep = true
-		return fail("変更を記録できませんでした（" + err.Error() + "）。変更は " + wt + " に残しています")
+		return fail("変更を記録できませんでした（" + err.Error() + "）。変更は " + kept() + " に残しています")
 	}
 	if dirty, _ := h.git(bg, wt, "status", "--porcelain"); dirty != "" {
 		if _, err := h.git(bg, wt, "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", st.Title+"\n\nKanbo step "+st.ID); err != nil {
 			keep = true
-			return fail("変更をコミットできませんでした（" + err.Error() + "）。変更は " + wt + " に残しています")
+			return fail("変更をコミットできませんでした（" + err.Error() + "）。変更は " + kept() + " に残しています")
 		}
 	}
 	// A step that stopped for its commands has committed before: its changes count from its first commit.

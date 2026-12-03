@@ -59,6 +59,11 @@ type Engine struct {
 	CodeTimeout time.Duration
 	// Agents reports the login state of the installed agent CLIs, for steps that check an environment.
 	Agents func(ctx context.Context) []llm.Status
+	// HerdrStatus says whether herdr is installed and up where steps run (distro: the WSL distribution, or
+	// empty for this machine). Nil means asking herdr itself.
+	HerdrStatus func(ctx context.Context, distro string) (installed, running bool, version string)
+	// Notify, when set, shows the human a desktop notification.
+	Notify func(title, body string)
 	// BaseURL is where this Kanbo is reached; commands run after a merge get it as KANBO_URL.
 	BaseURL string
 
@@ -383,4 +388,19 @@ func selfEntered(sources []store.Event) bool {
 		}
 	}
 	return len(sources) > 0
+}
+
+func (e *Engine) herdrStatus(ctx context.Context, distro string) (installed, running bool, version string) {
+	if e.HerdrStatus != nil {
+		return e.HerdrStatus(ctx, distro)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	return llm.HerdrStatus(ctx, distro)
+}
+
+func (e *Engine) notify(title, body string) {
+	if e.Notify != nil {
+		e.Notify(title, body)
+	}
 }

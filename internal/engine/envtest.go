@@ -107,6 +107,17 @@ func (e *Engine) TestEnvironment(ctx context.Context, env store.Environment, age
 			add("git の名前とメール", checkOK, "コミットに使う名前とメールがあります。")
 		}
 	}
+	if env.Herdr {
+		// Steps run in herdr only while its server is up; otherwise they run headless.
+		switch installed, running, version := e.herdrStatus(ctx, h.distro); {
+		case !installed:
+			add("herdr", checkWarn, "herdr が"+where+"に見つかりません。「herdr で実行する」はオンですが、ステップは画面なしで実行されます。")
+		case !running:
+			add("herdr", checkWarn, version+" は入っていますが、起動していません。"+where+"のターミナルで herdr を起動しておくと、ステップが herdr で実行されます。今のままでは画面なしで実行されます。")
+		default:
+			add("herdr", checkOK, version+"（起動中）。ステップは herdr の作業場所で実行されます。")
+		}
+	}
 
 	dirs := 0
 	for _, d := range env.Workdirs {

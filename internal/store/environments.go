@@ -56,7 +56,10 @@ type Environment struct {
 	AfterMerge []MergeCommand `json:"after_merge"`
 	// HostWork lets steps run commands in the environment that are not about a repository: installing a
 	// tool, looking at how the machine is set up. Off (the default), such requests are answered in writing.
-	HostWork  bool  `json:"host_work"`
+	HostWork bool `json:"host_work"`
+	// Herdr runs coding steps as interactive agent sessions in herdr (https://herdr.dev) where the steps
+	// run, so the human can watch them and step in. Off (the default), they run headless.
+	Herdr     bool  `json:"herdr"`
 	CreatedAt int64 `json:"created_at"`
 }
 
@@ -90,13 +93,13 @@ type Rule struct {
 	Enabled bool   `json:"enabled"`
 }
 
-const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at,auto_run,allow_shell,push_repos,manual_merge,auto_ops,after_merge,host_work`
+const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at,auto_run,allow_shell,push_repos,manual_merge,auto_ops,after_merge,host_work,herdr`
 
 func scanEnv(row interface{ Scan(...any) error }) (Environment, error) {
 	var e Environment
 	var dirs, push, after string
 	err := row.Scan(&e.ID, &e.Name, &e.Kind, &e.Target, &e.Agent, &dirs, &e.MaxParallel, &e.Enabled, &e.Default, &e.Auto, &e.CreatedAt,
-		&e.AutoRun, &e.AllowShell, &push, &e.ManualMerge, &e.AutoOps, &after, &e.HostWork)
+		&e.AutoRun, &e.AllowShell, &push, &e.ManualMerge, &e.AutoOps, &after, &e.HostWork, &e.Herdr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, ErrNotFound
 	}
@@ -207,14 +210,14 @@ func (s *Store) SaveEnvironment(ctx context.Context, e Environment) (Environment
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if e.ID == "" {
 			e.ID, e.CreatedAt = newID("env"), nowMS()
-			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				e.ID, e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.Auto, e.CreatedAt,
-				e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork); err != nil {
+				e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr); err != nil {
 				return err
 			}
 		} else {
-			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=?, auto_run=?, allow_shell=?, push_repos=?, manual_merge=?, auto_ops=?, after_merge=?, host_work=? WHERE id=?`,
-				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.ID)
+			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=?, auto_run=?, allow_shell=?, push_repos=?, manual_merge=?, auto_ops=?, after_merge=?, host_work=?, herdr=? WHERE id=?`,
+				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.ID)
 			if err != nil {
 				return err
 			}

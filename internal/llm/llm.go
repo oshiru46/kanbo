@@ -68,6 +68,8 @@ type CodeRequest struct {
 	// Distro, when set, is the WSL distribution the agent runs in. Dir is then a Linux path there, and the
 	// CLI used is the one installed in the distribution, with its own login.
 	Distro string
+	// Herdr, when set, runs the agent as an interactive session in herdr instead of headless (see herdr.go).
+	Herdr *HerdrRun
 	// AllowShell also lets it run commands. Commands are not confined to Dir.
 	AllowShell bool
 	// Progress, when set, is called while the agent works with short lines saying what it is doing.
@@ -86,6 +88,9 @@ func (c *ClaudeCLI) Code(ctx context.Context, req CodeRequest) (Response, error)
 	tools := "Read,Edit,Write,Glob,Grep"
 	if req.AllowShell {
 		tools += ",Bash"
+	}
+	if req.Herdr != nil {
+		return c.codeInHerdr(ctx, req, tools)
 	}
 	return c.run(ctx, req.Request, req.Dir, req.Distro, req.Progress, "--permission-mode", "acceptEdits", "--tools", tools, "--allowedTools", tools)
 }

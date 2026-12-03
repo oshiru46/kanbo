@@ -3,6 +3,8 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -231,4 +233,24 @@ func (h host) runCommand(ctx context.Context, dir, command string, env ...string
 		return output, exit.ExitCode()
 	}
 	return strings.TrimSpace(output + "\n（実行できませんでした：" + err.Error() + "）"), -1
+}
+
+// herdrDir is the folder a repository's steps work in when they run in herdr: one per repository, used
+// again by every step, so that the agent's question whether the folder is trusted comes up once.
+func (h host) herdrDir(ctx context.Context, localRoot, repoRoot string) (string, error) {
+	sum := sha1.Sum([]byte(repoRoot))
+	name := strings.Map(func(r rune) rune {
+		if r == '-' || r == '_' || r == '.' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' {
+			return r
+		}
+		return '-'
+	}, path.Base(filepath.ToSlash(repoRoot))) + "-" + hex.EncodeToString(sum[:4])
+	if h.local() {
+		return filepath.Join(localRoot, "herdr", name), nil
+	}
+	home, err := h.output(ctx, "sh", "-c", `printf %s "$HOME"`)
+	if err != nil || !strings.HasPrefix(home, "/") {
+		return "", errors.New("WSL のホームフォルダが分かりません")
+	}
+	return path.Join(home, ".kanbo", "herdr", name), nil
 }

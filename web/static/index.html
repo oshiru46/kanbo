@@ -590,7 +590,9 @@ function renderEnvs() {
       <small>オンでも、人から届いた文面を含むタスクは必ず承認待ちになります。</small>
       <label class="row" style="gap:5px"><input type="checkbox" data-f="allow_shell" ${e.allow_shell ? 'checked' : ''}> コマンドの実行を許可する</label>
       <small>テストやビルドを実行できます。コマンドは作業フォルダの外にも届きます。</small>
-      <label class="row" style="gap:5px"><input type="checkbox" data-f="host_work" ${e.host_work ? 'checked' : ''}> リポジトリのない作業を実行する</label>
+      <label class="row" style="gap:5px"><input type="checkbox" data-f="herdr" ${e.herdr ? 'checked' : ''}> herdr で実行する</label>
+      <small>コーディングのステップを、herdr の作業場所で対話型のエージェントとして動かします。herdr の画面で作業を見て、途中で口を出せます。エージェントが確認や質問で止まると、Kanbo は自分では答えず、通知して待ちます。herdr が${e.kind === 'wsl' ? ' WSL の中で' : ''}起動していないときは、これまでどおり画面なしで実行します。リポジトリごとに最初の1回は、フォルダを信頼するかの確認が herdr に出ます。</small>
+      <label class="row" style="gap:5px"><input type="checkbox" data-f="host_work"${e.host_work ? 'checked' : ''}> リポジトリのない作業を実行する</label>
       <small>「このツールを入れて」「設定を確かめて」のような、リポジトリの変更ではない依頼を、エージェントがこの環境でコマンドを実行してこなします。オフのときは、手順を文章で答えます。コマンドはこの環境のどこにでも届くので、実行の前に承認待ちで止まります（「承認なしで実行する」がオンで、自分で書いた依頼のときを除く）。</small>
       <label class="row" style="gap:5px"><input type="checkbox" data-f="auto_ops"${e.auto_ops ? 'checked' : ''}> 頼まれた操作を承認なしで実行する</label>
       <small>エージェントは、作業フォルダの外に届くコマンド（ツールのインストールなど）を自分では実行せず、Kanbo に頼みます。オフのときは、コマンドを見て「実行する」か「見送る」を選びます。オンにすると確認なしで実行されます（人から届いた文面を含むタスクは、必ず承認待ちになります）。</small>

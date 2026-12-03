@@ -9,7 +9,7 @@
 | 01 Claude CLI のヘッドレス実行とフック通知 | 完了（Windows ローカル） | 成立する |
 | 02 分類精度の測定 | 測定基盤は完成、実データでの測定は未実施 | 合成サンプル14件で 14/14 |
 | 03 Codex CLI を Provider として使う | 完了 | 成立する。Provider として実装済み |
-| herdr の外部操作手段 | 未着手 | このマシンに WSL が未インストール |
+| 04 herdr の外部操作手段 | 完了（WSL） | 成立する。実行環境のオプションとして実装済み |
 | メール・Teams の取得可否 | 未着手 | 会社のポリシー確認が必要 |
 
 ## 01 Claude CLI のヘッドレス実行
@@ -81,9 +81,35 @@ Claude CLI との違い：
 
 未確認：読み取り専用サンドボックスで、モデルがその気になった場合に実際どこまで読めるか。
 
+## 04 herdr の外部操作
+
+herdr 0.9.5（WSL の Ubuntu）と Claude Code 2.1 で、2026-12-03 に手で確認した内容です。スクリプトはありません。Kanbo 側の実装は `internal/llm/herdr.go` です。
+
+- `herdr` の CLI は、起動中のサーバーにソケット経由で指示を送る。ほとんどのコマンドは JSON を返す（`{"id":…,"result":{…}}`、失敗時は `{"id":…,"error":{"code":…,"message":…}}` と終了コード 1）。サーバーが動いていないと `server_not_running` になり、CLI はサーバーを起動しない。
+- `herdr workspace create --cwd <dir> --label <text> --no-focus` で、画面の表示を切り替えずに作業場所を作れる。ID は `.result.workspace.workspace_id` と `.result.root_pane.pane_id`。
+- `herdr pane run <pane> <command>` と `herdr pane wait-output <pane> --match <text> --timeout <ms>` で、コマンドを流して出力を待てる。
+- `herdr agent start <name> --kind claude --pane <pane> -- <claude の引数>` で対話型の Claude を起動できる。`--safe-mode`、`--model`、`--permission-mode acceptEdits`、`--tools`、`--allowedTools`、`--system-prompt-file` は対話型でも効く。準備ができると `idle` で返る（約4秒）。
+- 起動時に確認画面が出ると、`agent start` は `agent_not_ready` で失敗し、エージェントの状態は `blocked` になる。名前は残るので、`herdr agent wait <name> --until idle` で人間が答えるのを待てる。
+- `herdr agent prompt <name> <text> --wait --timeout <ms>` で指示を渡し、落ち着く（`idle`・`done`・`blocked`）まで待てる。確認画面で止まっているエージェントには渡せず、`agent_blocked` になる。
+- `--json-schema` は対話型では使えない。結果は、エージェントに作業フォルダのファイルへ書かせて受け取る。
+- `herdr workspace close <id>` で作業場所ごとエージェントを終わらせられる。
+
+フォルダの信頼：
+
+- 対話型の Claude は、初めてのフォルダで「このフォルダを信頼しますか」と確認する。画面なしの実行（`-p`）では出ない。
+- 親フォルダを信頼しても、その下の git リポジトリには効かなかった。信頼はフォルダごとに覚えられ、同じ場所に作り直したフォルダには効いた。
+- そのため、herdr での作業用コピーはリポジトリごとに決まった場所に作る。確認はリポジトリごとに最初の1回だけ出る。
+
+設計への示唆：
+
+- Kanbo は確認画面に答えない。`blocked` を検知したら人間に知らせて待つ。
+- 状態は herdr が画面から判定している。`idle` は「入力を待っている」であって「作業が終わった」ではないので、終わったかどうかは結果のファイルがあるかで決める。
+
+未確認：Windows の herdr、SSH 経由のリモートの herdr（`--machine`）、作業の途中で出る確認画面（権限の確認など）での実際の挙動。
+
 ## 残っている作業
 
 1. 実際の過去メッセージ50件に正解ラベルを付け、`spike\02-triage\messages.jsonl` として保存して測定する。迷う文面（依頼か共有か曖昧なもの、自分宛てか全体宛てか曖昧なもの）を意識して含める。
-2. WSL とディストリビューションを導入し、herdr の外部操作手段を確認する。あわせて `wsl.exe` 経由で 01 と同じ検証を行う。
+2. Windows と、SSH 経由のリモートの herdr で、04 と同じ検証を行う（WSL では確認済み）。
 3. メール・Teams の取得手段と、会社のポリシー上の可否を確認する。
 4. Go を導入する（段階1の前提）。

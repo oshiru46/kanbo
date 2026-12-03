@@ -236,3 +236,63 @@ func TestPushOnlyToListedRepos(t *testing.T) {
 		t.Errorf("only the work branch may be pushed: %q", out)
 	}
 }
+
+// With the environment set to run in herdr and herdr up, the agent is started there, in a folder that is
+// the same for every step in the repository. With herdr down the step runs headless, and says so.
+func TestCodingStepRunsInHerdr(t *testing.T) {
+	repo := newRepo(t)
+	h, coder, _ := codingHarness(t, repo, store.Environment{Workdirs: []string{filepath.Dir(repo)}, AutoRun: true, Herdr: true},
+		workOut("メモを足しました", "", ""), nil, workOut("もう一度", "", ""), workOut("足しました", "", ""))
+	h.eng.HerdrStatus = func(context.Context, string) (bool, bool, string) { return true, true, "herdr 0.9.5" }
+	var notified []string
+	h.eng.Notify = func(title, body string) { notified = append(notified, title+"｜"+body) }
+	coder.during = func() { coder.calls[len(coder.calls)-1].Herdr.Blocked("確認で止まっています") }
+	h.addSelf("リポジトリにメモを足して")
+	h.drainAll()
+
+	steps := h.steps()
+	if len(steps) != 3 || steps[1].State != store.StepDone || steps[1].Landed != store.LandMerged {
+		t.Fatalf("steps: %s", stepSummary(steps))
+	}
+	call := coder.calls[0]
+	if call.Herdr == nil || call.Herdr.Label != "Kanbo: メモを足す" || !strings.HasPrefix(call.Dir, filepath.Join(h.eng.WorkRoot, "herdr", "repo-")) {
+		t.Fatalf("call: herdr %+v, dir %q", call.Herdr, call.Dir)
+	}
+	if len(notified) != 1 || !strings.Contains(notified[0], "herdr で入力待ち") || !strings.Contains(notified[0], "メモを足す：確認で止まっています") {
+		t.Errorf("the human must be told that the agent waits in herdr: %q", notified)
+	}
+	if _, err := os.Stat(call.Dir); !os.IsNotExist(err) {
+		t.Errorf("the work folder must be gone after the run: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(repo, "NOTES.md")); err != nil || string(got) != "memo\n" {
+		t.Errorf("file in the checkout: %q %v", got, err)
+	}
+}
+
+// With herdr down the step runs headless, in a folder of its own, and its log says why.
+func TestCodingStepRunsHeadlessWithoutHerdr(t *testing.T) {
+	repo := newRepo(t)
+	h, coder, _ := codingHarness(t, repo, store.Environment{Workdirs: []string{filepath.Dir(repo)}, AutoRun: true, Herdr: true}, workOut("メモを足しました", "", ""))
+	h.eng.HerdrStatus = func(context.Context, string) (bool, bool, string) { return true, false, "herdr 0.9.5" }
+	h.addSelf("リポジトリにメモを足して")
+	h.drainAll()
+
+	steps := h.steps()
+	if len(steps) != 3 || steps[1].State != store.StepDone || len(coder.calls) != 1 {
+		t.Fatalf("steps: %s", stepSummary(steps))
+	}
+	if call := coder.calls[0]; call.Herdr != nil || call.Dir != filepath.Join(h.eng.WorkRoot, steps[1].ID) {
+		t.Errorf("call: herdr %+v, dir %q", call.Herdr, call.Dir)
+	}
+	lines, err := h.st.ListStepLog(context.Background(), steps[1].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, l := range lines {
+		found = found || strings.Contains(l.Text, "herdr が起動していないため")
+	}
+	if !found {
+		t.Errorf("the log must say why the step ran headless: %+v", lines)
+	}
+}
