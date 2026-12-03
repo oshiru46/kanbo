@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -27,7 +28,12 @@ func main() {
 	dbPath := flag.String("db", filepath.Join("data", "kanbo.db"), "SQLite database file")
 	triageAgent := flag.String("triage-agent", "claude:haiku", `default agent for triage, as "provider" or "provider:model"`)
 	workAgent := flag.String("work-agent", "claude:sonnet", `default agent for research and drafting, as "provider" or "provider:model"`)
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(buildVersion())
+		return
+	}
 
 	notice := ""
 	for {
@@ -193,11 +199,11 @@ func run(port, dbPath, triageAgent, workAgent, notice string) (restart bool, err
 		categories = append(categories, server.Category{Key: c.Key, Label: c.Label})
 	}
 	srv := &http.Server{
-		Handler: (&server.Server{Store: st, Hub: hub, Wake: eng.Wake, UI: web.FS(), Port: port, Branches: eng, Restart: askRestart,
+		Handler: (&server.Server{Store: st, Hub: hub, Wake: eng.Wake, UI: web.FS(), Port: port, Version: buildVersion(), Branches: eng, Restart: askRestart,
 			Agents: reg, DefaultTriage: triageAgent, DefaultWork: workAgent, Categories: categories, Notifier: notifier}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	slog.Info("kanbo started", "url", "http://127.0.0.1:"+port, "db", dbPath)
+	slog.Info("kanbo started", "version", buildVersion(), "url", "http://127.0.0.1:"+port, "db", dbPath)
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()

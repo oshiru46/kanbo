@@ -1,5 +1,6 @@
 # build output and local data
 /bin/
+/dist/
 /data/
 
 # spike run outputs (contain local paths and session details)

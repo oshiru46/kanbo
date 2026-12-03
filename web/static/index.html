@@ -82,7 +82,7 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
 </head>
 <body>
 <header>
-  <div class="brand"><span>✳</span> Kanbo</div>
+  <div class="brand"><span>✳</span> Kanbo <small id="ver" title="動いている Kanbo の版"></small></div>
   <button id="viewTasks" class="primary">タスク</button>
   <button id="viewGraph">AIの処理</button>
   <button id="viewEnvs">実行環境</button>
@@ -204,6 +204,7 @@ function agentOptions(lead, current) {
   return opts.join('');
 }
 function renderMeta() {
+  $('#ver').textContent = meta.version || '';
   $('#agentStatus').innerHTML = meta.agents.map(a => {
     const st = !a.installed ? ['未導入', 'bad'] : a.logged_in ? ['ログイン済み', 'go'] : ['未ログイン', 'wait'];
     const hint = a.installed && !a.logged_in ? `<small>ターミナルで <code>${esc(a.login_command)}</code> を実行してください。</small>` : '';

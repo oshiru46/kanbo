@@ -76,6 +76,8 @@ type Server struct {
 	Categories []Category
 	// Port the server listens on; used to reject requests addressed to any other host.
 	Port string
+	// Version is what this build calls itself; shown in the UI so the user can tell which one is running.
+	Version string
 }
 
 func (s *Server) Handler() http.Handler {
@@ -482,7 +484,7 @@ func (s *Server) agents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"agents": s.Agents.Status(r.Context()), "choices": choices, "settings": settings,
-		"can_notify": s.Notifier != nil})
+		"can_notify": s.Notifier != nil, "version": s.Version})
 }
 
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {

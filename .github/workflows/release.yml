@@ -1,0 +1,66 @@
+# Publishes a ready-built Kanbo for every push to main, so it can be installed without Go (INSTALL.md).
+# The newest release is what https://github.com/<owner>/<repo>/releases/latest/download/... serves.
+name: release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # Windows, because that is where Kanbo runs and where its tests mean something.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+      # The version is the one in the VERSION file, or the last release with its last number raised by one,
+      # whichever is higher. So every release counts up by itself, and writing a higher version into VERSION
+      # (0.1.0, say) jumps there.
+      - name: Choose the version
+        id: version
+        shell: pwsh
+        run: |
+          $floor = [version](Get-Content VERSION -TotalCount 1).Trim()
+          $tags = git ls-remote --tags --refs origin 'v*'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $last = $tags | ForEach-Object { if ($_ -match 'refs/tags/v(\d+\.\d+\.\d+)$') { [version]$Matches[1] } } |
+            Sort-Object | Select-Object -Last 1
+          $next = $floor
+          if ($last -and $last -ge $floor) { $next = [version]::new($last.Major, $last.Minor, $last.Build + 1) }
+          "version=$next" >> $env:GITHUB_OUTPUT
+          "releasing $next (VERSION says $floor, last release is $last)"
+      - name: Build
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: amd64
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          go build -trimpath -ldflags "-X main.version=${{ steps.version.outputs.version }}" -o dist/kanbo-windows-amd64.exe ./cmd/kanbo
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./dist/kanbo-windows-amd64.exe -version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -Algorithm SHA256 dist/kanbo-windows-amd64.exe).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD/dist/kanbo-windows-amd64.exe.sha256", "$hash  kanbo-windows-amd64.exe`n")
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v${{ steps.version.outputs.version }}"
+          gh release create $tag dist/kanbo-windows-amd64.exe dist/kanbo-windows-amd64.exe.sha256 `
+            --target "${{ github.sha }}" --title $tag --latest `
+            --notes "main の ${{ github.sha }} からビルドした Kanbo です。導入の手順は INSTALL.md にあります。"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
