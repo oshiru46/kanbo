@@ -1,28 +1,42 @@
-# Puts the checked-out source into service: checks it, builds it, swaps the executable and asks the running
-# Kanbo to start again from it. Kanbo runs this after it merged work into this repository, when an
-# environment lists it under "取り込んだ後に実行するコマンド":
+# Puts the checked-out source into service: checks it, builds it and hands the swap and the restart to a
+# small process of its own. Kanbo runs this after it merged work into this repository, when an environment
+# lists it under "取り込んだ後に実行するコマンド":
 #
 #   D:\workspace\kanbo => powershell -NoProfile -ExecutionPolicy Bypass -File scripts\redeploy.ps1
 #
-# KANBO_URL is set by Kanbo. Nothing is swapped unless the checks and the build succeed. The previous
-# executable is kept as bin\kanbo.old.exe.
+# KANBO_URL is set by Kanbo. Nothing is swapped unless the checks and the build succeed. This script ends at
+# once after starting scripts\redeploy-swap.ps1, which is not tied to Kanbo (nor to this script): it puts the
+# new executable in place, asks Kanbo to restart, and puts the old one back if the new build does not come up.
+# Everything is recorded in bin\redeploy.log. The previous executable is kept as kanbo.old.exe.
 
 Set-Location (Split-Path $PSScriptRoot -Parent)
+New-Item -ItemType Directory -Force bin | Out-Null
+$log = Join-Path (Get-Location) 'bin\redeploy.log'
+function Log($m) { Add-Content -Path $log -Encoding UTF8 -Value ("{0} [build] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) }
+function Fail($m, $code) { Log $m; Remove-Item -ErrorAction SilentlyContinue bin\kanbo.next.exe; Write-Output $m; exit $code }
 
+Log "start"
+Remove-Item -ErrorAction SilentlyContinue bin\kanbo.next.exe
 go vet ./...
-if ($LASTEXITCODE) { Write-Output "go vet failed"; exit $LASTEXITCODE }
+if ($LASTEXITCODE) { Fail "go vet failed" $LASTEXITCODE }
 go test ./...
-if ($LASTEXITCODE) { Write-Output "go test failed"; exit $LASTEXITCODE }
+if ($LASTEXITCODE) { Fail "go test failed" $LASTEXITCODE }
 go build -o bin\kanbo.next.exe ./cmd/kanbo
-if ($LASTEXITCODE) { Write-Output "go build failed"; exit $LASTEXITCODE }
+if ($LASTEXITCODE) { Fail "go build failed" $LASTEXITCODE }
+$version = (& bin\kanbo.next.exe -version | Select-Object -First 1)
+if ($LASTEXITCODE -or -not $version) { Fail "the new build does not run" 1 }
+Log "built $version"
 
-# A running executable cannot be overwritten on Windows, but it can be renamed.
-if (Test-Path bin\kanbo.exe) { Move-Item -Force bin\kanbo.exe bin\kanbo.old.exe }
-Move-Item bin\kanbo.next.exe bin\kanbo.exe
-if (-not $?) { Write-Output "could not put the new executable in place"; exit 1 }
-
-if (-not $env:KANBO_URL) { Write-Output "built; KANBO_URL is not set, so nothing was restarted"; exit 0 }
-# Kanbo answers at once and restarts when no job is running.
-Invoke-RestMethod -Method Post -Uri "$env:KANBO_URL/api/restart" -ContentType 'application/json' -Body '{}' | Out-Null
-if (-not $?) { Write-Output "built, but the restart request failed"; exit 1 }
-Write-Output "built; restart requested"
+$swap = Join-Path $PSScriptRoot 'redeploy-swap.ps1'
+$next = Join-Path (Get-Location) 'bin\kanbo.next.exe'
+$url = if ($env:KANBO_URL) { $env:KANBO_URL } else { '' }
+# Quoted for the command line of the new process; none of these contain a quote.
+$argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$swap`"", '-Next', "`"$next`"", '-Version', "`"$version`"", '-Url', "`"$url`"", '-Log', "`"$log`"", '-Root', "`"$(Get-Location)`"")
+try {
+    Start-Process -FilePath powershell.exe -ArgumentList $argList -WindowStyle Hidden | Out-Null
+} catch {
+    Fail "could not start the swap process: $_" 1
+}
+Log "swap process started"
+Write-Output "built $version; the swap and the restart go on by themselves (see bin\redeploy.log)"
+exit 0
