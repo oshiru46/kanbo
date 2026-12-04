@@ -28,6 +28,7 @@ func (s *Server) environmentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/steps/{id}/shots", s.stepShots)
 	mux.HandleFunc("GET /api/steps/{id}/shots/{name}", s.stepShot)
 	mux.HandleFunc("POST /api/tasks/{id}/branch", s.settleBranch)
+	mux.HandleFunc("POST /api/steps/{id}/stop", s.stopStep)
 	mux.HandleFunc("GET /api/route", s.tryRoute)
 }
 
@@ -233,4 +234,27 @@ func (s *Server) tryRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	writeJSON(w, http.StatusOK, store.PickRoute(envs, rules, q.Get("text"), q.Get("repo")))
+}
+
+// stopStep is the human stopping a step that is running. discard says what becomes of the changes it made so
+// far: thrown away, or kept on the work branch to be taken in or thrown away later.
+func (s *Server) stopStep(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Discard bool `json:"discard"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	stopper, ok := s.Branches.(interface {
+		StopStep(ctx context.Context, stepID string, discard bool) error
+	})
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "steps cannot be stopped here"})
+		return
+	}
+	if err := stopper.StopStep(r.Context(), r.PathValue("id"), in.Discard); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

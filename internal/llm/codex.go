@@ -83,7 +83,7 @@ func (c *CodexCLI) Structured(ctx context.Context, req Request) (Response, error
 		return Response{}, err
 	}
 
-	cmd := exec.CommandContext(ctx, c.Bin, c.args(workDir, schemaFile, outFile, req.Model)...)
+	cmd := killTree(exec.CommandContext(ctx, c.Bin, c.args(workDir, schemaFile, outFile, req.Model)...))
 	cmd.Dir = workDir
 	cmd.Stdin = strings.NewReader(codexPrompt(req.System, req.Input))
 	var output bytes.Buffer

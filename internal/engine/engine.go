@@ -70,6 +70,8 @@ type Engine struct {
 	BaseURL string
 
 	wake chan struct{}
+	// stops holds the steps being run by this process, by id, so that the human can stop one (see stop.go).
+	stops sync.Map
 }
 
 func New(s *store.Store, p llm.Provider, triageModel, workModel string) *Engine {

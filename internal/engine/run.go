@@ -98,6 +98,12 @@ func (e *Engine) target(ctx context.Context, repo, envID, agent string) (t runTa
 func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any, autoOps bool) error {
 	// The cleanup must happen even when Kanbo is shutting down.
 	bg := context.WithoutCancel(ctx)
+	// The human can stop the step: that cancels the work below, but not the cleanup, which uses bg.
+	ctx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	stop := &stopper{cancel: cancelRun}
+	e.stops.Store(st.ID, stop)
+	defer e.stops.Delete(st.ID)
 	fail := func(msg string) error {
 		_, err := e.Store.FinishStep(bg, st.ID, store.StepFailed, "", msg)
 		return err
@@ -269,7 +275,20 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	h.removeAll(bg, scratch)
 	// Never commit the folders the agent and Kanbo pass things through.
 	stage := []string{"add", "-A", "--", ".", ":(exclude)" + scratchDir, ":(exclude).kanbo-step"}
-	if err != nil {
+	if asked, discard := stop.requested(); err != nil && asked {
+		// The human stopped the step. The work so far is thrown away, or committed below like any other work.
+		out.Commands, out.Question, out.Succeeded = nil, "", false
+		out.Result = strings.TrimSpace(st.Result)
+		if discard {
+			say("ユーザーが止めました。ここまでの変更を捨てます")
+			h.git(bg, wt, "reset", "--hard", before)
+			h.git(bg, wt, "clean", "-fd", "--", ".", ":(exclude)"+scratchDir, ":(exclude).kanbo-step")
+			_, err := e.Store.FinishStep(bg, st.ID, store.StepFailed, out.Result, "ユーザーが止めました（このステップの変更は捨てました）")
+			return err
+		}
+		say("ユーザーが止めました。ここまでの変更を残します")
+		out.FailureReason = "ユーザーが止めました（そこまでの変更は作業用ブランチに残しています）"
+	} else if err != nil {
 		if !timedOut || ctx.Err() != nil {
 			return err
 		}

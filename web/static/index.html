@@ -503,6 +503,7 @@ function renderGraph() {
     ${s.category === 'coding' ? `<h3>実行先</h3>
       <div class="row"><select id="stepEnv" aria-label="実行環境" style="flex:1;min-width:0"><option value="">未定</option>${graph.environments.map(e => `<option value="${esc(e.id)}" ${e.id === s.environment_id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select><button data-step-env>変更</button></div>
       <small>${esc(s.environment_note)}${s.repo ? ' · 場所：' + esc(s.repo) : ''}</small>
+      ${s.state === 'running' ? `<div class="notice warn">このステップはエージェントが作業中です。止めると、ここまでの変更を作業用ブランチに残すか、捨てるかを選べます。<div class="row" style="margin-top:6px"><button data-step-stop="${esc(s.id)}" data-keep>止める（変更を残す）</button><button data-step-stop="${esc(s.id)}" data-discard>止めて変更を捨てる</button></div></div>` : ''}
       ${s.state === 'approval' && stepLog.id === s.id && stepLog.questions.some(q => !q.answered) ? `<div class="notice warn">${stepQuestion(s.id, stepLog.questions.find(q => !q.answered))}</div>`
         : s.state === 'approval' ? `<div class="notice warn">${stepLog.id === s.id && stepLog.operations.some(o => o.state === 'pending') ? opsAsked(stepLog.operations.filter(o => o.state === 'pending')) : 'このステップは、実行するとリポジトリの作業用ブランチでファイルを書き換えます。'}<div class="row" style="margin-top:6px"><button class="primary" data-step-allow="${esc(s.id)}">実行する</button><button data-step-refuse="${esc(s.id)}">見送る</button></div></div>` : ''}
       ${s.branch ? landing(s) : ''}` : ''}
@@ -816,6 +817,14 @@ document.addEventListener('click', e => {
     delete answerDraft[id];
     answering = null;
     return api('POST', `/api/steps/${encodeURIComponent(id)}/answer`, { text }).then(() => view === 'graph' ? loadGraph() : refresh()).catch(showError);
+  }
+  const stopBtn = e.target.closest('[data-step-stop]');
+  if (stopBtn) {
+    const discard = stopBtn.hasAttribute('data-discard');
+    if (!confirm(discard ? 'エージェントを止めて、このステップの変更を捨てます。よろしいですか？' : 'エージェントを止めます。ここまでの変更は作業用ブランチに残ります。よろしいですか？')) return;
+    showError(null);
+    return api('POST', `/api/steps/${encodeURIComponent(stopBtn.dataset.stepStop)}/stop`, { discard })
+      .then(() => view === 'graph' ? loadGraph() : refresh()).catch(showError);
   }
   const decide = e.target.closest('[data-step-allow],[data-step-refuse]');
   if (decide) {

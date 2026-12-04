@@ -131,7 +131,7 @@ func (c *ClaudeCLI) run(ctx context.Context, req Request, dir, distro string, pr
 	} else {
 		args = append(args, "--output-format", "stream-json", "--verbose")
 	}
-	cmd := exec.CommandContext(ctx, c.Bin, append(args, toolArgs...)...)
+	cmd := killTree(exec.CommandContext(ctx, c.Bin, append(args, toolArgs...)...))
 	cmd.Dir = dir
 	if distro != "" {
 		// Through a login shell, so that the CLI is found where the user's profile puts it on PATH.
@@ -237,7 +237,7 @@ func wslCommand(ctx context.Context, distro, dir, name string, args ...string) *
 	if dir != "" {
 		wsl = append(wsl, "--cd", dir)
 	}
-	cmd := exec.CommandContext(ctx, "wsl.exe", append(append(wsl, "--exec", name), args...)...)
+	cmd := killTree(exec.CommandContext(ctx, "wsl.exe", append(append(wsl, "--exec", name), args...)...))
 	// Without this, wsl.exe prints its own messages in UTF-16.
 	cmd.Env = append(os.Environ(), "WSL_UTF8=1")
 	return cmd
