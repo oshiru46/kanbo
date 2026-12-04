@@ -140,6 +140,15 @@ var findBrowser = func(ctx context.Context, h host) string {
 // browserIn tells the agent how to look at a page: the browser, and the arguments that make it render one
 // page without a window and end by itself.
 func browserIn(program, scratch string, h host) map[string]any {
+	in := browserBase(program, scratch, h)
+	// Clicking and typing need the driver, which is this very executable; it runs where Kanbo runs.
+	if exe, err := os.Executable(); err == nil && h.local() {
+		in["driver"] = map[string]any{"program": exe, "arguments": []string{"browse", "-browser", program, "-out", scratch}, "script_argument": "- (標準入力) か手順ファイルのパス"}
+	}
+	return in
+}
+
+func browserBase(program, scratch string, h host) map[string]any {
 	return map[string]any{
 		"program": program,
 		// --timeout ends the page load: a page that keeps a connection open would never finish otherwise.

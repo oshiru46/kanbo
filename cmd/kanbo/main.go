@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"kanbo/internal/browse"
 	"kanbo/internal/engine"
 	"kanbo/internal/llm"
 	"kanbo/internal/notify"
@@ -24,6 +25,11 @@ import (
 )
 
 func main() {
+	// `kanbo browse` drives a headless browser for the coding agent; it is not the server.
+	if len(os.Args) > 1 && os.Args[1] == "browse" {
+		os.Exit(browse.Main(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
+
 	port := flag.String("port", "8787", "port to listen on (loopback only)")
 	dbPath := flag.String("db", filepath.Join("data", "kanbo.db"), "SQLite database file")
 	triageAgent := flag.String("triage-agent", "claude:haiku", `default agent for triage, as "provider" or "provider:model"`)
