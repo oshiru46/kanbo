@@ -121,15 +121,16 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
     <h2>秘書に渡す</h2>
     <form id="form">
       <div class="row">
-        <select id="channel" aria-label="経路"><option value="手動">自分の依頼</option><option>メール</option><option>Teams</option></select>
-        <input type="text" id="from" placeholder="送信者（空欄なら自分）" style="flex:1;width:auto" aria-label="送信者">
+        <select id="channel" aria-label="経路"><option value="手動">自分の依頼</option><option value="メール">メールで届いたもの</option><option value="Teams">Teamsで届いたもの</option></select>
+        <input type="text" id="from" placeholder="送ってきた人（例：山田さん）" style="flex:1;width:auto" aria-label="送ってきた人" hidden>
       </div>
+      <small id="channelHelp"></small>
       <textarea id="text" placeholder="依頼や、届いたメッセージを貼り付ける…" required aria-label="本文"></textarea>
       <div id="pics" class="row" style="gap:6px;flex-wrap:wrap"></div>
       <div class="row"><label class="field" style="margin:0">画像を付ける <input type="file" id="picFile" accept="image/png,image/jpeg,image/gif,image/webp" multiple></label></div>
       <label class="field" style="margin:0">担当 <select id="agent" data-agent-select="default"></select></label>
       <button class="primary" type="submit">渡す</button>
-      <small>秘書がウェブ検索を使うのは、経路が「自分の依頼」で送信者が空欄のときだけです。人から届いた文面を貼るときは、経路か送信者を指定してください。</small>
+      <small>秘書がウェブ検索を使うのは「自分の依頼」のときだけです。人から届いた文面を貼るときは、届いた経路と送ってきた人を指定してください。</small>
     </form>
     <h2>受信</h2>
     <div id="events"></div>
@@ -1039,10 +1040,23 @@ $('#form').addEventListener('dragover', e => e.preventDefault());
 $('#form').addEventListener('drop', e => { e.preventDefault(); addPics([...e.dataTransfer.files]); });
 $('#pics').addEventListener('click', e => { const b = e.target.closest('[data-unpic]'); if (b) { pics.splice(+b.dataset.unpic, 1); renderPics(); } });
 
+// 「自分の依頼」は送信者が自分に決まるので欄を隠す。人から届いたものは送ってきた人を書いてもらう。
+function syncChannel() {
+  const own = $('#channel').value === '手動';
+  $('#from').hidden = own;
+  $('#from').required = !own;
+  $('#channelHelp').textContent = own
+    ? '自分から秘書へ頼みたいことを書くときに選びます（調べて、直して、など）。送信者は自動で「自分」になります。'
+    : '他の人から届いたメッセージを貼り付けるときに選びます。秘書が内容を整理し、必要なら返信案を作ります。';
+}
+$('#channel').addEventListener('change', syncChannel);
+syncChannel();
+
 $('#form').addEventListener('submit', e => {
   e.preventDefault();
   act(async () => {
-    await api('POST', '/api/events', { channel: $('#channel').value, from: $('#from').value.trim(), text: $('#text').value, agent: $('#agent').value, images: pics.map(p => p.url) });
+    const own = $('#channel').value === '手動';
+    await api('POST', '/api/events', { channel: $('#channel').value, from: own ? '自分' : $('#from').value.trim(), text: $('#text').value, agent: $('#agent').value, images: pics.map(p => p.url) });
     $('#text').value = ''; pics = []; renderPics();
   });
 });
