@@ -27,7 +27,11 @@ func taskSources(ctx context.Context, q querier, taskID string) ([]Event, error)
 		}
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return out, fillImages(ctx, q, out)
 }
 
 // sourcesChanged makes the secretary redo a task whose set of source messages changed.
