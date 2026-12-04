@@ -689,13 +689,44 @@ async function sendChat(id, text) {
   if (log) log.scrollTop = log.scrollHeight;
 }
 $('#projectList').addEventListener('input', e => {
+  const it = e.target.closest('[data-instruct-text]');
+  if (it) { instrOf(it.closest('[data-project]').dataset.project).draft = it.value; return; }
   const t = e.target.closest('[data-chat-text]');
   if (t) chatOf(t.closest('[data-project]').dataset.project).draft = t.value;
 });
 $('#projectList').addEventListener('keydown', e => {
+  const ik = e.target.closest('[data-instruct-text]');
+  if (ik && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ik.form.requestSubmit(); return; }
   const t = e.target.closest('[data-chat-text]');
   if (t && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); t.form.requestSubmit(); }
 });
+// Instructions given in a project's screen: they go to the secretary as requests that carry the project.
+const instrState = {};
+const instrOf = id => instrState[id] || (instrState[id] = { draft: '', pics: [], sending: false, sent: false });
+function instructBlock(p) {
+  const s = instrOf(p.id);
+  return `
+    <h3>秘書に指示する</h3>
+    <small class="body">プロジェクトの説明・リポジトリ・実行環境・候補を添えて、依頼として秘書に渡します。会話のチャットとは別で、タスクになります。</small>
+    <form data-instruct-form>
+      <textarea data-instruct-text maxlength="8000" style="min-height:60px" placeholder="例：候補「ステップを止める」に着手して（Ctrl+Enter で送信）" aria-label="プロジェクトへの指示" ${s.sending ? 'disabled' : ''}>${esc(s.draft)}</textarea>
+      <div class="row" style="gap:6px;flex-wrap:wrap">${s.pics.map((u, i) => `<span style="position:relative"><img src="${u}" alt="添付画像" style="height:48px;border:1px solid var(--line);border-radius:4px"><button type="button" data-instruct-unpic="${i}" title="外す" style="position:absolute;top:0;right:0">×</button></span>`).join('')}</div>
+      <div class="row"><label style="flex:0">画像<input type="file" accept="image/*" multiple data-instruct-file></label>
+        <button class="primary" type="submit" ${s.sending ? 'disabled' : ''}>指示を出す</button>${s.sent ? '<small>渡しました。候補の欄に出ます。</small>' : ''}</div>
+    </form>`;
+}
+async function sendInstruction(id) {
+  const s = instrOf(id);
+  const text = s.draft.trim();
+  if (!text || s.sending) return;
+  s.sending = true; s.sent = false; showError(null); renderProjects();
+  try {
+    await api('POST', '/api/projects/' + encodeURIComponent(id) + '/instruct', { text, images: s.pics });
+    s.draft = ''; s.pics = []; s.sent = true;
+  } catch (err) { showError(err); }
+  s.sending = false;
+  await loadProjects();
+}
 function renderProjects() {
   $('#projectList').innerHTML = projectData.projects.map(p => {
     const live = p.candidates.filter(c => c.state === 'open' || c.state === 'started'), rest = p.candidates.filter(c => !live.includes(c));
@@ -710,10 +741,23 @@ function renderProjects() {
       ${live.map((c, i) => candidateCard(c, i, live.length)).join('') || '<div class="empty">候補はまだありません。</div>'}
       <form data-cand-add class="row"><input type="text" maxlength="120" placeholder="候補を足す（タイトル）" style="flex:1;width:auto" aria-label="候補のタイトル"><button type="submit">追加</button></form>
       ${rest.length ? `<details><summary>済み・見送り（${rest.length}件）</summary>${rest.map((c, i) => candidateCard(c, i, rest.length)).join('')}</details>` : ''}
+      ${instructBlock(p)}
       ${chatBlock(p)}
     </div>`;
   }).join('') || '<div class="empty">プロジェクトはまだありません。</div>';
 }
+$('#projectList').addEventListener('change', e => {
+  const f = e.target.closest('[data-instruct-file]');
+  if (!f) return;
+  const s = instrOf(f.closest('[data-project]').dataset.project), id = f.closest('[data-project]').dataset.project;
+  for (const file of f.files) {
+    if (s.pics.length >= MAX_PICS) { showError(new Error(`画像は${MAX_PICS}枚までです`)); break; }
+    const r = new FileReader();
+    r.onload = () => { if (s.pics.length < MAX_PICS) { s.pics.push(r.result); renderProjects(); } };
+    r.readAsDataURL(file);
+  }
+  f.value = '';
+});
 $('#projectForm').addEventListener('submit', e => {
   e.preventDefault();
   const name = $('#projectName').value.trim();
@@ -722,6 +766,8 @@ $('#projectForm').addEventListener('submit', e => {
   api('POST', '/api/projects', { name }).then(() => { $('#projectName').value = ''; return loadProjects(); }).catch(showError);
 });
 $('#projectList').addEventListener('submit', e => {
+  const ins = e.target.closest('[data-instruct-form]');
+  if (ins) { e.preventDefault(); sendInstruction(ins.closest('[data-project]').dataset.project); return; }
   const chat = e.target.closest('[data-chat-form]');
   if (chat) {
     e.preventDefault();
@@ -741,6 +787,8 @@ $('#projectList').addEventListener('click', e => {
   const has = sel => e.target.closest(sel), project = has('[data-project]'), cand = has('[data-cand]');
   if (!project || has('[data-open-task]')) return;
   const run = p => { showError(null); return p.then(loadProjects).catch(err => { showError(err); return loadProjects(); }); };
+  const unpic = has('[data-instruct-unpic]');
+  if (unpic) { instrOf(project.dataset.project).pics.splice(+unpic.dataset.instructUnpic, 1); renderProjects(); return; }
   if (!has('[data-project-delete]') && deletingProject) deletingProject = null;
   if (cand) {
     const id = cand.dataset.cand, url = '/api/candidates/' + encodeURIComponent(id), c = projectData.projects.flatMap(p => p.candidates).find(c => c.id === id);

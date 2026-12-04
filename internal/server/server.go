@@ -264,24 +264,8 @@ func (s *Server) addEvent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var pics [][]byte
-	for _, enc := range in.Images {
-		if i := strings.Index(enc, ","); strings.HasPrefix(enc, "data:") && i >= 0 {
-			enc = enc[i+1:]
-		}
-		b, err := base64.StdEncoding.DecodeString(enc)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "画像を読み取れません"})
-			return
-		}
-		if _, err := store.CheckImage(b); err != nil {
-			writeErr(w, err)
-			return
-		}
-		pics = append(pics, b)
-	}
-	if len(pics) > store.MaxImages {
-		writeErr(w, fmt.Errorf("%w: 画像は%d枚までです", store.ErrBadImage, store.MaxImages))
+	pics, ok := decodePics(w, in.Images)
+	if !ok {
 		return
 	}
 	ev, dup, err := s.Store.AddEvent(r.Context(), in.ID, in.Channel, in.From, in.Text, in.Agent)
@@ -580,4 +564,30 @@ func (s *Server) image(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
 	w.Write(img.Data)
+}
+
+// decodePics reads attached pictures (base64 or data: URLs) and checks them; it answers the request itself
+// when they are not acceptable.
+func decodePics(w http.ResponseWriter, images []string) ([][]byte, bool) {
+	var pics [][]byte
+	for _, enc := range images {
+		if i := strings.Index(enc, ","); strings.HasPrefix(enc, "data:") && i >= 0 {
+			enc = enc[i+1:]
+		}
+		b, err := base64.StdEncoding.DecodeString(enc)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "画像を読み取れません"})
+			return nil, false
+		}
+		if _, err := store.CheckImage(b); err != nil {
+			writeErr(w, err)
+			return nil, false
+		}
+		pics = append(pics, b)
+	}
+	if len(pics) > store.MaxImages {
+		writeErr(w, fmt.Errorf("%w: 画像は%d枚までです", store.ErrBadImage, store.MaxImages))
+		return nil, false
+	}
+	return pics, true
 }

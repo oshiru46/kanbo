@@ -58,3 +58,45 @@ func TestProjectEndpoints(t *testing.T) {
 		t.Errorf("delete: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestProjectInstruction(t *testing.T) {
+	st, h := newTestServer(t)
+	ctx := context.Background()
+	p, err := st.SaveProject(ctx, store.Project{Name: "Kanbo", Description: "秘書", Repo: `D:\workspace\kanbo`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.AddCandidate(ctx, p.ID, "既存の候補", "詳細"); err != nil {
+		t.Fatal(err)
+	}
+	if w := do(h, "POST", "/api/projects/"+p.ID+"/instruct", `{"text":"  "}`, jsonCT); w.Code != http.StatusBadRequest {
+		t.Errorf("empty: %d", w.Code)
+	}
+	if w := do(h, "POST", "/api/projects/proj_none/instruct", `{"text":"x"}`, jsonCT); w.Code != http.StatusNotFound {
+		t.Errorf("unknown project: %d", w.Code)
+	}
+	for i := 0; i < 2; i++ { // the same text twice must not collide
+		if w := do(h, "POST", "/api/projects/"+p.ID+"/instruct", `{"text":"ログを直す"}`, jsonCT); w.Code != http.StatusCreated {
+			t.Fatalf("instruct: %d %s", w.Code, w.Body.String())
+		}
+	}
+	events, err := st.ListEvents(ctx, 10)
+	if err != nil || len(events) != 2 || !events[0].SelfEntered() {
+		t.Fatalf("events: %+v %v", events, err)
+	}
+	for _, want := range []string{"プロジェクト「Kanbo」", `repo: D:\workspace\kanbo`, "説明: 秘書", "- 既存の候補（open）: 詳細", "指示:\nログを直す"} {
+		if !strings.Contains(events[0].Body, want) {
+			t.Errorf("body lacks %q: %s", want, events[0].Body)
+		}
+	}
+	got, _ := st.GetProject(ctx, p.ID)
+	started := 0
+	for _, c := range got.Candidates {
+		if c.State == store.CandidateStarted {
+			started++
+		}
+	}
+	if started != 2 || len(got.Candidates) != 3 {
+		t.Errorf("candidates: %+v", got.Candidates)
+	}
+}
