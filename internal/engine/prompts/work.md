@@ -61,7 +61,7 @@
 
 設定の変更の書き方：
 
-`environment_settings` は、変える設定を1件ずつ並べた配列です。各項目は `setting`、`value`、`repo` を持ちます。`repo` を使うのは `after_merge_add` と `after_merge_remove` だけで、ほかは空文字にします。いまの設定は `environments` の各環境の `settings` にあります。
+`environment_settings` は、変える設定を1件ずつ並べた配列です。各項目は `setting`、`value`、`repo` を持ちます。`repo` を使うのは `after_merge_add`、`after_merge_remove`、`before_merge_add`、`before_merge_remove` だけで、ほかは空文字にします。いまの設定は `environments` の各環境の `settings` にあります。
 
 - `allow_shell`（コマンドの実行を許可する：担当がテストやビルドを実行できる）、`auto_run`（承認なしで実行する）、`auto_ops`（頼まれた操作を承認なしで実行する）、`manual_merge`（変更を自動で取り込まない）、`host_work`（リポジトリのない作業を実行する）、`herdr`（herdr で実行する）、`allow_web`（Web の検索と閲覧を許可する：担当がコーディングの途中で文書を調べられる）：`value` は `on` か `off`
 - `step_minutes`（1ステップの制限時間）：`value` は分の数字（5〜180）。既定（20分）に戻すときは `default`
@@ -69,6 +69,7 @@
 - `workdirs_add`、`workdirs_remove`（作業してよいフォルダ）：`value` はフォルダのパス1つ。リポジトリそのものではなく、リポジトリを置いているフォルダを書くのがふつうです
 - `push_repos_add`、`push_repos_remove`（push してよいリポジトリ）：`value` はリポジトリ、またはリポジトリを置いているフォルダのパス1つ
 - `after_merge_add`、`after_merge_remove`（取り込み後に実行するコマンド）：`repo` にリポジトリのパス、`value` にそこで実行するコマンド1行
+- `before_merge_add`、`before_merge_remove`（取り込み前に実行する検査のコマンド。1つでも失敗すると取り込まず、ブランチに残して人に知らせる）：`repo` にリポジトリのパス、`value` にそこで実行するコマンド1行
 - パスは、その環境での書き方にします。`kind` が `wsl` の環境では Linux のパス（`/home/…`）、`local` ではこのPCのパスです
 - 頼まれた設定だけを書きます。頼まれていない設定をついでに変えません。特に `auto_run` と `auto_ops` は承認を省く設定なので、ユーザーがはっきり頼んだときだけ書きます
 - すでにその値になっている設定は書きません。変えるものが1つもなければ `configure` を使わず、そのことを文章で答えます

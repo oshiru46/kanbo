@@ -202,3 +202,33 @@ func landingWith(t *testing.T, env *store.Environment, commands func(repo string
 	}
 	return h, repo, steps[1]
 }
+
+// A check that fails before the merge keeps the work on its branch and says why; one that passes lets it in.
+func TestCheckBeforeMerge(t *testing.T) {
+	_, repo2, run2 := landingBefore(t, &store.Environment{}, "exit 7")
+	if run2.Landed != "" || !strings.Contains(run2.LandNote, "取り込み前の検査に失敗") || !strings.Contains(run2.LandNote, "終了コード 7") {
+		t.Fatalf("landed %q (%s)", run2.Landed, run2.LandNote)
+	}
+	if _, err := os.Stat(filepath.Join(repo2, "NOTES.md")); err == nil {
+		t.Errorf("failed check must not take the work in")
+	}
+
+	_, repo3, run3 := landingBefore(t, &store.Environment{}, "exit 0")
+	if _, err := os.Stat(filepath.Join(repo3, "NOTES.md")); err != nil || run3.Landed != store.LandMerged {
+		t.Fatalf("stat: %v, landed %q (%s)", err, run3.Landed, run3.LandNote)
+	}
+}
+
+func landingBefore(t *testing.T, env *store.Environment, command string) (*harness, string, store.Step) {
+	t.Helper()
+	repo := newRepo(t)
+	env.Workdirs, env.AutoRun, env.BeforeMerge = []string{filepath.Dir(repo)}, true, []store.MergeCommand{{Repo: repo, Command: command}}
+	h, _, _ := codingHarness(t, repo, *env, workOut("終わりました", "", ""))
+	h.addSelf("リポジトリにメモを足して")
+	h.drainAll()
+	steps := h.steps()
+	if len(steps) != 3 || steps[1].Branch == "" {
+		t.Fatalf("steps: %s", stepSummary(steps))
+	}
+	return h, repo, steps[1]
+}

@@ -24,7 +24,7 @@ type settingChange struct {
 }
 
 // The schema of the changes, shared by the task's answer and its plan's parts.
-const settingsSchema = `{"type":"array","items":{"type":"object","properties":{"setting":{"type":"string","enum":["workdirs_add","workdirs_remove","allow_shell","auto_run","auto_ops","manual_merge","host_work","herdr","push_repos_add","push_repos_remove","after_merge_add","after_merge_remove","allow_web","guide_repos_add","guide_repos_remove","step_minutes"]},"value":{"type":"string"},"repo":{"type":"string"}},"required":["setting","value","repo"],"additionalProperties":false}}`
+const settingsSchema = `{"type":"array","items":{"type":"object","properties":{"setting":{"type":"string","enum":["workdirs_add","workdirs_remove","allow_shell","auto_run","auto_ops","manual_merge","host_work","herdr","push_repos_add","push_repos_remove","after_merge_add","after_merge_remove","before_merge_add","before_merge_remove","allow_web","guide_repos_add","guide_repos_remove","step_minutes"]},"value":{"type":"string"},"repo":{"type":"string"}},"required":["setting","value","repo"],"additionalProperties":false}}`
 
 // envSettings are an environment's settings as the secretary is shown them.
 type envSettings struct {
@@ -37,6 +37,7 @@ type envSettings struct {
 	Herdr       bool                 `json:"herdr"`
 	PushRepos   []string             `json:"push_repos"`
 	AfterMerge  []store.MergeCommand `json:"after_merge"`
+	BeforeMerge []store.MergeCommand `json:"before_merge"`
 	AllowWeb    bool                 `json:"allow_web"`
 	GuideRepos  []string             `json:"guide_repos"`
 	// StepMinutes is 0 for the default.
@@ -44,7 +45,7 @@ type envSettings struct {
 }
 
 func settingsOf(env store.Environment) envSettings {
-	s := envSettings{env.Workdirs, env.AllowShell, env.AutoRun, env.AutoOps, env.ManualMerge, env.HostWork, env.Herdr, env.PushRepos, env.AfterMerge, env.AllowWeb, env.GuideRepos, env.StepMinutes}
+	s := envSettings{env.Workdirs, env.AllowShell, env.AutoRun, env.AutoOps, env.ManualMerge, env.HostWork, env.Herdr, env.PushRepos, env.AfterMerge, env.BeforeMerge, env.AllowWeb, env.GuideRepos, env.StepMinutes}
 	if s.GuideRepos == nil {
 		s.GuideRepos = []string{}
 	}
@@ -56,6 +57,9 @@ func settingsOf(env store.Environment) envSettings {
 	}
 	if s.AfterMerge == nil {
 		s.AfterMerge = []store.MergeCommand{}
+	}
+	if s.BeforeMerge == nil {
+		s.BeforeMerge = []store.MergeCommand{}
 	}
 	return s
 }
@@ -106,6 +110,7 @@ func applySettings(env store.Environment, changes []settingChange) (store.Enviro
 	env.Workdirs = append([]string{}, env.Workdirs...)
 	env.PushRepos = append([]string{}, env.PushRepos...)
 	env.AfterMerge = append([]store.MergeCommand{}, env.AfterMerge...)
+	env.BeforeMerge = append([]store.MergeCommand{}, env.BeforeMerge...)
 	env.GuideRepos = append([]string{}, env.GuideRepos...)
 	list := func(c settingChange, label string, items *[]string, add bool) error {
 		p := strings.TrimSpace(c.Value)
@@ -183,6 +188,25 @@ next:
 			case key == "after_merge_remove" && at >= 0:
 				env.AfterMerge = append(env.AfterMerge[:at], env.AfterMerge[at+1:]...)
 				lines = append(lines, "取り込み後に実行するコマンド：「"+repo+"」の `"+command+"` を外す")
+			}
+		case "before_merge_add", "before_merge_remove":
+			repo, command := strings.TrimSpace(c.Repo), strings.TrimSpace(c.Value)
+			if repo == "" || command == "" {
+				return env, nil, errors.New("取り込み前に実行するコマンドには、リポジトリとコマンドの両方が要ります")
+			}
+			at := -1
+			for i, m := range env.BeforeMerge {
+				if hasPath(env, []string{m.Repo}, repo) == 0 && m.Command == command {
+					at = i
+				}
+			}
+			switch {
+			case key == "before_merge_add" && at < 0:
+				env.BeforeMerge = append(env.BeforeMerge, store.MergeCommand{Repo: repo, Command: command})
+				lines = append(lines, "取り込み前に実行するコマンド：「"+repo+"」で `"+command+"` を追加")
+			case key == "before_merge_remove" && at >= 0:
+				env.BeforeMerge = append(env.BeforeMerge[:at], env.BeforeMerge[at+1:]...)
+				lines = append(lines, "取り込み前に実行するコマンド：「"+repo+"」の `"+command+"` を外す")
 			}
 		default:
 			err = errors.New("変えられない設定です：" + key)

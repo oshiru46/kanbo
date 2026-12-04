@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"kanbo/internal/store"
 )
@@ -161,6 +162,20 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 			}
 		}
 		into, err := "", error(errGone)
+		if g.root != "" && hasBranch(ctx, g.h, g.root, g.branch) && !inUse(ctx, g.h, g.root, g.branch) {
+			// The human taking in work that already failed its check is overriding it; every other time it is checked.
+			if !(manual && e.checkAlreadyFailed(ctx, taskID, g)) {
+				if why := e.beforeMerge(ctx, g); why != "" {
+					if first == nil {
+						first = errors.New(why)
+					}
+					if err := e.Store.SetLanding(ctx, taskID, g.ids, "", why, ""); err != nil {
+						return err
+					}
+					continue
+				}
+			}
+		}
 		if g.root != "" {
 			into, err = merge(ctx, g.h, g.root, g.branch, manual)
 		}
@@ -289,4 +304,64 @@ func (e *Engine) landFinished(ctx context.Context, taskID string, steps []store.
 		lines = append(lines, line)
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// checkFailed starts the note of a work branch that failed its check before merging.
+const checkFailed = "取り込み前の検査に失敗したため、取り込んでいません"
+
+// beforeMerge runs the environment's checks for this repository on a checkout of the work branch, before
+// it is taken in. It returns "" when the work may go in (no check, or all passed), else why not.
+func (e *Engine) beforeMerge(ctx context.Context, g branchGroup) string {
+	env, err := e.Store.GetEnvironment(ctx, g.envID)
+	if err != nil || e.WorkRoot == "" {
+		return ""
+	}
+	h := g.h
+	var commands []string
+	for _, c := range env.BeforeMerge {
+		if h.under(ctx, g.root, []string{c.Repo}) {
+			commands = append(commands, c.Command)
+		}
+	}
+	if len(commands) == 0 {
+		return ""
+	}
+	wt, err := h.workDir(ctx, e.WorkRoot, "check_"+strconv.FormatInt(time.Now().UnixNano(), 36))
+	if err != nil {
+		return checkFailed + "（検査用のフォルダを用意できませんでした：" + err.Error() + "）"
+	}
+	h.removeAll(ctx, wt)
+	if _, err := h.git(ctx, g.root, "worktree", "add", "--detach", wt, g.branch); err != nil {
+		return checkFailed + "（検査用のフォルダを用意できませんでした：" + err.Error() + "）"
+	}
+	defer func() {
+		h.git(ctx, g.root, "worktree", "remove", "--force", wt)
+		h.removeAll(ctx, wt)
+		h.git(ctx, g.root, "worktree", "prune")
+	}()
+	for _, command := range commands {
+		output, code := h.runCommand(ctx, wt, command, "KANBO_URL="+e.BaseURL)
+		if code != 0 {
+			slog.Warn("check before merge failed", "repo", g.root, "branch", g.branch, "exit", code, "output", output)
+			return checkFailed + "。コマンド（" + command + "）が失敗しました（終了コード " + strconv.Itoa(code) + "）：" + lastLines(output, 8)
+		}
+	}
+	return ""
+}
+
+// checkAlreadyFailed reports whether the group's work was held back by its check, so that the human's
+// "take it in" is a decision to go ahead anyway.
+func (e *Engine) checkAlreadyFailed(ctx context.Context, taskID string, g branchGroup) bool {
+	steps, err := e.Store.ListSteps(ctx, taskID)
+	if err != nil {
+		return false
+	}
+	for _, st := range steps {
+		for _, id := range g.ids {
+			if st.ID == id && strings.HasPrefix(st.LandNote, checkFailed) {
+				return true
+			}
+		}
+	}
+	return false
 }

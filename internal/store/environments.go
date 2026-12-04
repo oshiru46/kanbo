@@ -54,6 +54,9 @@ type Environment struct {
 	// AfterMerge are commands run in a repository once finished work was taken into its checked-out
 	// branch: building and restarting what runs from there, say.
 	AfterMerge []MergeCommand `json:"after_merge"`
+	// BeforeMerge are commands run in a repository, on a checkout of the work branch, before finished work
+	// is taken in (tests, say). One that fails keeps the work on its branch for the human to decide.
+	BeforeMerge []MergeCommand `json:"before_merge"`
 	// HostWork lets steps run commands in the environment that are not about a repository: installing a
 	// tool, looking at how the machine is set up. Off (the default), such requests are answered in writing.
 	HostWork bool `json:"host_work"`
@@ -101,19 +104,23 @@ type Rule struct {
 	Enabled bool   `json:"enabled"`
 }
 
-const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at,auto_run,allow_shell,push_repos,manual_merge,auto_ops,after_merge,host_work,herdr,step_minutes,guide_repos,allow_web`
+const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at,auto_run,allow_shell,push_repos,manual_merge,auto_ops,after_merge,host_work,herdr,step_minutes,guide_repos,allow_web,before_merge`
 
 func scanEnv(row interface{ Scan(...any) error }) (Environment, error) {
 	var e Environment
-	var dirs, push, after, guide string
+	var dirs, push, after, guide, before string
 	err := row.Scan(&e.ID, &e.Name, &e.Kind, &e.Target, &e.Agent, &dirs, &e.MaxParallel, &e.Enabled, &e.Default, &e.Auto, &e.CreatedAt,
-		&e.AutoRun, &e.AllowShell, &push, &e.ManualMerge, &e.AutoOps, &after, &e.HostWork, &e.Herdr, &e.StepMinutes, &guide, &e.AllowWeb)
+		&e.AutoRun, &e.AllowShell, &push, &e.ManualMerge, &e.AutoOps, &after, &e.HostWork, &e.Herdr, &e.StepMinutes, &guide, &e.AllowWeb, &before)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, ErrNotFound
 	}
 	e.Workdirs, e.PushRepos, e.AfterMerge, e.GuideRepos = []string{}, []string{}, []MergeCommand{}, []string{}
 	if err == nil && guide != "" {
 		json.Unmarshal([]byte(guide), &e.GuideRepos)
+	}
+	e.BeforeMerge = []MergeCommand{}
+	if err == nil && before != "" {
+		json.Unmarshal([]byte(before), &e.BeforeMerge)
 	}
 	if err == nil && after != "" {
 		json.Unmarshal([]byte(after), &e.AfterMerge)
@@ -196,18 +203,27 @@ func cleanList(items []string) []string {
 func (s *Store) SaveEnvironment(ctx context.Context, e Environment) (Environment, error) {
 	e.Name, e.Target, e.Agent, e.Workdirs = strings.TrimSpace(e.Name), strings.TrimSpace(e.Target), strings.TrimSpace(e.Agent), cleanList(e.Workdirs)
 	e.PushRepos, e.GuideRepos = cleanList(e.PushRepos), cleanList(e.GuideRepos)
-	kept := []MergeCommand{}
-	for _, c := range e.AfterMerge {
-		c.Repo, c.Command = strings.TrimSpace(c.Repo), strings.TrimSpace(c.Command)
-		if c.Repo == "" && c.Command == "" {
-			continue
+	clean := func(list []MergeCommand, when string) ([]MergeCommand, error) {
+		kept := []MergeCommand{}
+		for _, c := range list {
+			c.Repo, c.Command = strings.TrimSpace(c.Repo), strings.TrimSpace(c.Command)
+			if c.Repo == "" && c.Command == "" {
+				continue
+			}
+			if c.Repo == "" || c.Command == "" || len([]rune(c.Command)) > MaxOpCommand {
+				return nil, fmt.Errorf("%w: a command %s merging needs a repository and a command of at most %d characters", ErrBadInput, when, MaxOpCommand)
+			}
+			kept = append(kept, c)
 		}
-		if c.Repo == "" || c.Command == "" || len([]rune(c.Command)) > MaxOpCommand {
-			return e, fmt.Errorf("%w: a command after merging needs a repository and a command of at most %d characters", ErrBadInput, MaxOpCommand)
-		}
-		kept = append(kept, c)
+		return kept, nil
 	}
-	e.AfterMerge = kept
+	var cerr error
+	if e.AfterMerge, cerr = clean(e.AfterMerge, "after"); cerr != nil {
+		return e, cerr
+	}
+	if e.BeforeMerge, cerr = clean(e.BeforeMerge, "before"); cerr != nil {
+		return e, cerr
+	}
 	switch {
 	case e.Name == "":
 		return e, fmt.Errorf("%w: name is required", ErrBadInput)
@@ -226,18 +242,19 @@ func (s *Store) SaveEnvironment(ctx context.Context, e Environment) (Environment
 	dirs, _ := json.Marshal(e.Workdirs)
 	push, _ := json.Marshal(e.PushRepos)
 	after, _ := json.Marshal(e.AfterMerge)
+	before, _ := json.Marshal(e.BeforeMerge)
 	guide, _ := json.Marshal(e.GuideRepos)
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if e.ID == "" {
 			e.ID, e.CreatedAt = newID("env"), nowMS()
-			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				e.ID, e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.Auto, e.CreatedAt,
-				e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb); err != nil {
+				e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb, string(before)); err != nil {
 				return err
 			}
 		} else {
-			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=?, auto_run=?, allow_shell=?, push_repos=?, manual_merge=?, auto_ops=?, after_merge=?, host_work=?, herdr=?, step_minutes=?, guide_repos=?, allow_web=? WHERE id=?`,
-				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb, e.ID)
+			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=?, auto_run=?, allow_shell=?, push_repos=?, manual_merge=?, auto_ops=?, after_merge=?, host_work=?, herdr=?, step_minutes=?, guide_repos=?, allow_web=?, before_merge=? WHERE id=?`,
+				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb, string(before), e.ID)
 			if err != nil {
 				return err
 			}
