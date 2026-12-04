@@ -11,7 +11,8 @@ import (
 const (
 	LandMerged    = "merged"
 	LandDiscarded = "discarded"
-	LandGone      = "gone" // the branch was no longer there: the human dealt with it by hand
+	LandGone      = "gone"     // the branch was no longer there: the human dealt with it by hand
+	LandReverted  = "reverted" // taken in, and since taken back out by a revert commit
 )
 
 // OpenBranchSteps returns the task's steps, of every round, whose work branch is still there.
@@ -85,6 +86,57 @@ func (s *Store) ListOpenBranches(ctx context.Context) ([]OpenBranch, error) {
 			return nil, err
 		}
 		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// SetMergeRange records where the work of the given steps went in: the branch it was taken into, and that
+// branch's tip before (from) and after (to). It is what a later revert needs.
+func (s *Store) SetMergeRange(ctx context.Context, stepIDs []string, into, from, to string) error {
+	if len(stepIDs) == 0 {
+		return nil
+	}
+	args := []any{into, from, to}
+	for _, id := range stepIDs {
+		args = append(args, id)
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE steps SET merge_into=?, merge_from=?, merge_to=? WHERE id IN (?`+strings.Repeat(",?", len(stepIDs)-1)+`)`, args...)
+	return err
+}
+
+// MergedRange is work of a task that was taken in and can be taken back out.
+type MergedRange struct {
+	StepIDs        []string
+	Repo, EnvID    string
+	Into, From, To string
+	Branch         string
+}
+
+// MergedRanges returns what the task has taken in and not reverted, of every round, one entry per merge.
+func (s *Store) MergedRanges(ctx context.Context, taskID string) ([]MergedRange, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, repo, env_id, merge_into, merge_from, merge_to, branch FROM steps
+		WHERE task_id=? AND landed=? AND merge_to<>'' ORDER BY rev, seq`, taskID, LandMerged)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MergedRange
+	for rows.Next() {
+		var id string
+		var m MergedRange
+		if err := rows.Scan(&id, &m.Repo, &m.EnvID, &m.Into, &m.From, &m.To, &m.Branch); err != nil {
+			return nil, err
+		}
+		found := false
+		for i := range out {
+			if out[i].Into == m.Into && out[i].From == m.From && out[i].To == m.To {
+				out[i].StepIDs, found = append(out[i].StepIDs, id), true
+			}
+		}
+		if !found {
+			m.StepIDs = []string{id}
+			out = append(out, m)
+		}
 	}
 	return out, rows.Err()
 }

@@ -112,3 +112,8 @@ func TestEnvironmentTestEndpoint(t *testing.T) {
 		t.Errorf("testing must not save anything: %+v", envs)
 	}
 }
+
+func (f *fakeBranches) Revert(_ context.Context, id string) error {
+	f.calls = append(f.calls, "revert "+id)
+	return f.err
+}

@@ -46,24 +46,25 @@ func inUse(ctx context.Context, h host, root, branch string) bool {
 // merge takes the work branch into the branch it started from and removes it. On any problem the
 // repository is left as it was. manual is the human asking for it: then a branch whose origin is unknown
 // goes into whatever the repository has checked out.
-func merge(ctx context.Context, h host, root, branch string, manual bool) (into string, err error) {
+func merge(ctx context.Context, h host, root, branch string, manual bool) (into, from, to string, err error) {
 	if !hasBranch(ctx, h, root, branch) {
-		return "", errGone
+		return "", "", "", errGone
 	}
 	if inUse(ctx, h, root, branch) {
-		return "", errors.New("このブランチでは、まだステップが作業中です")
+		return "", "", "", errors.New("このブランチでは、まだステップが作業中です")
 	}
 	base, _ := h.git(ctx, root, "config", "--get", "branch."+branch+"."+baseKey)
 	cur, _ := h.git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if base == "" {
 		if !manual || cur == "" {
-			return "", errors.New("取り込み先のブランチが分かりません")
+			return "", "", "", errors.New("取り込み先のブランチが分かりません")
 		}
 		base = cur
 	}
 	if !hasBranch(ctx, h, root, base) {
-		return "", errors.New("取り込み先のブランチ " + base + " がもうありません")
+		return "", "", "", errors.New("取り込み先のブランチ " + base + " がもうありません")
 	}
+	from, _ = h.git(ctx, root, "rev-parse", "refs/heads/"+base)
 	if cur != base {
 		// The target is not checked out, so no files change: it can only be moved forward.
 		if _, err := h.git(ctx, root, "fetch", ".", "refs/heads/"+branch+":refs/heads/"+base); err != nil {
@@ -71,7 +72,7 @@ func merge(ctx context.Context, h host, root, branch string, manual bool) (into 
 			if cur == "" {
 				at = "特定のコミット"
 			}
-			return "", errors.New("リポジトリは今 " + at + " を開いていて、取り込み先の " + base + " には別の変更が入っています。" + base + " に切り替えてから取り込んでください")
+			return "", "", "", errors.New("リポジトリは今 " + at + " を開いていて、取り込み先の " + base + " には別の変更が入っています。" + base + " に切り替えてから取り込んでください")
 		}
 	} else if _, err := h.gitAll(ctx, root, "merge", "--ff-only", branch); err != nil {
 		// Both sides moved: a merge commit is needed. Like the work commits it is not signed and runs no hooks.
@@ -83,20 +84,22 @@ func merge(ctx context.Context, h host, root, branch string, manual bool) (into 
 			}
 			switch {
 			case conflicts != "":
-				return "", errors.New("元のブランチの変更と衝突しました：" + strings.Join(strings.Fields(conflicts), "、"))
+				return "", "", "", errors.New("元のブランチの変更と衝突しました：" + strings.Join(strings.Fields(conflicts), "、"))
 			case strings.Contains(out, "would be overwritten"):
-				return "", errors.New("リポジトリに、取り込む変更と重なる未コミットの変更があります")
+				return "", "", "", errors.New("リポジトリに、取り込む変更と重なる未コミットの変更があります")
 			}
 			if i := strings.LastIndexByte(out, '\n'); i >= 0 {
 				out = out[i+1:]
 			}
-			return "", errors.New("git merge に失敗しました（" + out + "）")
+			return "", "", "", errors.New("git merge に失敗しました（" + out + "）")
 		}
 	}
-	if _, err := h.git(ctx, root, "branch", "-D", branch); err != nil {
-		return base, nil // taken in; the leftover branch is harmless
+	to, _ = h.git(ctx, root, "rev-parse", "refs/heads/"+base)
+	if to == from {
+		from, to = "", "" // nothing came in: there is nothing to take back
 	}
-	return base, nil
+	h.git(ctx, root, "branch", "-D", branch) // a leftover branch would be harmless
+	return base, from, to, nil
 }
 
 // branchGroup is the steps of a task that committed to the same branch of the same repository.
@@ -177,7 +180,13 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 			}
 		}
 		if g.root != "" {
-			into, err = merge(ctx, g.h, g.root, g.branch, manual)
+			var from, to string
+			into, from, to, err = merge(ctx, g.h, g.root, g.branch, manual)
+			if err == nil && to != "" {
+				if err := e.Store.SetMergeRange(ctx, g.ids, into, from, to); err != nil {
+					return err
+				}
+			}
 		}
 		switch {
 		case err == nil:
@@ -364,4 +373,95 @@ func (e *Engine) checkAlreadyFailed(ctx context.Context, taskID string, g branch
 		}
 	}
 	return false
+}
+
+// revertMerge adds a commit to the branch the work went into that undoes it. Whenever that cannot be done
+// cleanly (the branch is not open, uncommitted changes, a conflict with later work) nothing is changed.
+func revertMerge(ctx context.Context, h host, root string, m store.MergedRange) error {
+	cur, _ := h.git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if cur != m.Into {
+		return errors.New("取り消すには、リポジトリで " + m.Into + " を開いている必要があります")
+	}
+	if status, err := h.git(ctx, root, "status", "--porcelain", "--untracked-files=no"); err != nil {
+		return err
+	} else if status != "" {
+		return errors.New("リポジトリに未コミットの変更があるため、取り消せません")
+	}
+	if _, err := h.git(ctx, root, "merge-base", "--is-ancestor", m.To, "HEAD"); err != nil {
+		return errors.New("取り込んだ変更が " + m.Into + " の履歴に見つかりません（履歴が書き換えられた可能性があります）")
+	}
+	orig, err := h.git(ctx, root, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	parents, _ := h.git(ctx, root, "rev-list", "--parents", "-n", "1", m.To)
+	args := []string{"revert", "--no-commit"}
+	if f := strings.Fields(parents); len(f) == 3 && f[1] == m.From {
+		args = append(args, "-m", "1", m.To) // a merge commit: undo what the second parent brought
+	} else {
+		args = append(args, m.From+".."+m.To)
+	}
+	out, err := h.gitAll(ctx, root, append([]string{"-c", "commit.gpgsign=false"}, args...)...)
+	if err == nil {
+		out, err = h.gitAll(ctx, root, "-c", "commit.gpgsign=false", "commit", "--no-verify", "-q", "-m", "Revert "+m.Branch+"（Kanbo が取り込んだ変更の取り消し）")
+	}
+	if err != nil {
+		conflicts, _ := h.git(ctx, root, "diff", "--name-only", "--diff-filter=U")
+		h.git(ctx, root, "revert", "--abort")
+		h.git(ctx, root, "reset", "--hard", orig) // the tree was clean: this only drops what the revert left
+		switch {
+		case conflicts != "":
+			return errors.New("あとの変更と衝突しました：" + strings.Join(strings.Fields(conflicts), "、"))
+		case strings.Contains(out, "nothing to commit") || strings.Contains(out, "empty"):
+			return errors.New("取り消す内容がありません（すでにあとの変更で打ち消されています）")
+		}
+		if i := strings.LastIndexByte(out, '\n'); i >= 0 {
+			out = out[i+1:]
+		}
+		return errors.New("git revert に失敗しました（" + out + "）")
+	}
+	return nil
+}
+
+// Revert is the human taking back what the task's work changed in the repository, by a new commit that
+// undoes it. When it cannot be done, the reason is returned and nothing is changed.
+func (e *Engine) Revert(ctx context.Context, taskID string) error {
+	landMu.Lock()
+	defer landMu.Unlock()
+	defer e.OnChange()
+	merged, err := e.Store.MergedRanges(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if len(merged) == 0 {
+		return errors.New("取り消せる、取り込み済みの変更がありません")
+	}
+	var first error
+	// Latest first: a later merge may build on an earlier one.
+	for i := len(merged) - 1; i >= 0; i-- {
+		m := merged[i]
+		h := host{}
+		if env, err := e.Store.GetEnvironment(ctx, m.EnvID); err == nil {
+			h = hostOf(env)
+		}
+		root, err := h.git(ctx, m.Repo, "rev-parse", "--show-toplevel")
+		if err != nil {
+			err = errors.New("リポジトリが見つかりません")
+		} else {
+			root = h.clean(root)
+			err = revertMerge(ctx, h, root, m)
+		}
+		if err != nil {
+			if first == nil {
+				first = err
+			}
+			break
+		}
+		g := branchGroup{h, root, m.Branch, m.EnvID, m.StepIDs}
+		note := m.Into + " への取り込みを取り消しました" + e.afterMerge(ctx, g, m.Into)
+		if err := e.Store.SetLanding(ctx, taskID, m.StepIDs, store.LandReverted, note, "取り込んだ変更を取り消しました："+m.Into+" ← "+m.Branch); err != nil {
+			return err
+		}
+	}
+	return first
 }

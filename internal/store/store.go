@@ -282,6 +282,9 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"environments", "guide_repos", "TEXT NOT NULL DEFAULT ''"},
 	{"environments", "allow_web", "INTEGER NOT NULL DEFAULT 0"},
 	{"steps", "notes", "TEXT NOT NULL DEFAULT ''"},
+	{"steps", "merge_into", "TEXT NOT NULL DEFAULT ''"},
+	{"steps", "merge_from", "TEXT NOT NULL DEFAULT ''"},
+	{"steps", "merge_to", "TEXT NOT NULL DEFAULT ''"},
 	{"steps", "resumes", "INTEGER NOT NULL DEFAULT 0"},
 }
 
