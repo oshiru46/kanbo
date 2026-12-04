@@ -86,6 +86,7 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
   <button id="viewTasks" class="primary">タスク</button>
   <button id="viewGraph">AIの処理</button>
   <button id="viewEnvs">実行環境</button>
+  <button id="viewProjects">プロジェクト</button>
   <button id="viewMemory">覚えていること</button>
   <div class="spacer"></div>
   <span id="err"></span>
@@ -140,6 +141,16 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
   <div class="graphbody">
     <div id="lanes"></div>
     <aside id="stepDetail"></aside>
+  </div>
+</section>
+<section id="projects" hidden>
+  <div class="envbody" style="grid-template-columns:minmax(0,860px)">
+    <div>
+      <h2>プロジェクト</h2>
+      <p class="muted">続けて取り組んでいるものと、そこで「やるかもしれないこと」の候補です。候補はタスクではないので、期限もリマインドもなく、秘書が自分から着手することもありません。「実装する」を押すか、秘書に「〇〇の△△を実装して」と頼むと、タスクになります。候補は、秘書に「これを〇〇の候補に入れて」と頼んでも足せます。</p>
+      <form id="projectForm" class="row" style="margin-bottom:12px"><input type="text" id="projectName" maxlength="60" placeholder="新しいプロジェクトの名前（例：Kanbo）" style="flex:1;width:auto" aria-label="新しいプロジェクトの名前"><button class="primary" type="submit">追加</button></form>
+      <div id="projectList"></div>
+    </div>
   </div>
 </section>
 <section id="memory" hidden>
@@ -220,7 +231,7 @@ function renderMeta() {
   $('#agent').value = keep;
 }
 async function loadMeta() { meta = await api('GET', '/api/agents'); renderMeta(); renderedKey = ''; }
-let selected = ['#graph', '#envs', '#memory'].includes(location.hash) ? null : decodeURIComponent(location.hash.slice(1)) || null;   // selected task id, kept in the URL
+let selected = ['#graph', '#envs', '#memory', '#projects'].includes(location.hash) ? null : decodeURIComponent(location.hash.slice(1)) || null;   // selected task id, kept in the URL
 let renderedKey = '';     // what the detail pane currently shows; avoids clobbering text being typed
 
 async function api(method, url, body) {
@@ -541,19 +552,21 @@ async function loadStepLog() {
 }
 
 // The two views share the page: the task panes, or the step graph.
-let view = ['#graph', '#envs', '#memory'].includes(location.hash) ? location.hash.slice(1) : 'tasks';
+let view = ['#graph', '#envs', '#memory', '#projects'].includes(location.hash) ? location.hash.slice(1) : 'tasks';
 function showView(next) {
   view = next;
   $('#shell').hidden = view !== 'tasks';
   $('#graph').hidden = view !== 'graph';
   $('#envs').hidden = view !== 'envs';
   $('#memory').hidden = view !== 'memory';
+  $('#projects').hidden = view !== 'projects';
   $('#viewTasks').classList.toggle('primary', view === 'tasks');
   $('#viewGraph').classList.toggle('primary', view === 'graph');
   $('#viewEnvs').classList.toggle('primary', view === 'envs');
   $('#viewMemory').classList.toggle('primary', view === 'memory');
+  $('#viewProjects').classList.toggle('primary', view === 'projects');
   history.replaceState(null, '', view === 'tasks' ? '#' + encodeURIComponent(selected || '') : '#' + view);
-  (view === 'envs' ? loadEnvs() : view === 'memory' ? loadMemory() : refresh()).catch(showError);
+  (view === 'envs' ? loadEnvs() : view === 'memory' ? loadMemory() : view === 'projects' ? loadProjects() : refresh()).catch(showError);
 }
 
 // ---- what the secretary remembers ----
@@ -574,6 +587,101 @@ $('#memoryForm').addEventListener('submit', e => {
   if (!text) return;
   showError(null);
   api('POST', '/api/memories', { text }).then(() => { $('#memoryText').value = ''; return loadMemory(); }).catch(showError);
+});
+
+// ---- projects and their candidates ----
+const CAND_STATE = { open: ['候補', ''], started: ['着手中', 'wait'], done: ['済み', 'go'], dropped: ['見送り', ''] };
+let projectData = { projects: [], environments: [] }, editingCand = null, deletingProject = null;
+// A change elsewhere must not wipe out what is being typed.
+const loadProjectsUnlessEditing = () => document.activeElement && document.activeElement.closest('#projectList') ? null : loadProjects();
+async function loadProjects() {
+  projectData = await api('GET', '/api/projects');
+  renderProjects();
+}
+function candidateCard(c, i, n) {
+  if (editingCand === c.id) return `
+    <div class="item envcard" data-cand="${esc(c.id)}">
+      <input type="text" data-cand-title maxlength="120" value="${esc(c.title)}" aria-label="候補のタイトル">
+      <textarea data-cand-body maxlength="4000" style="min-height:110px" placeholder="何が足りないか、なぜ要るか、どうなっていればよいか" aria-label="候補の内容">${esc(c.body)}</textarea>
+      <div class="row"><div class="spacer"></div><button class="primary" data-cand-save>保存</button><button data-cand-cancel>やめる</button></div>
+    </div>`;
+  const live = c.state === 'open' || c.state === 'started';
+  return `
+    <div class="item" data-cand="${esc(c.id)}">
+      <div class="row">${pill(CAND_STATE[c.state] || [c.state, ''])}<b style="flex:1;min-width:0">${esc(c.title)}</b>
+        ${c.state === 'open' ? '<button class="primary" data-cand-start>実装する</button>' : ''}
+        ${c.task_id ? `<button data-open-task="${esc(c.task_id)}">タスクを見る</button>` : ''}
+        ${live ? `<button data-cand-up title="上へ" ${i === 0 ? 'disabled' : ''}>↑</button><button data-cand-down title="下へ" ${i === n - 1 ? 'disabled' : ''}>↓</button>` : ''}
+        ${c.state === 'done' ? '' : '<button data-cand-edit>編集</button>'}
+        ${c.state === 'open' ? '<button data-cand-drop>見送る</button>' : c.state === 'dropped' ? '<button data-cand-reopen>候補に戻す</button>' : ''}
+        ${c.state === 'started' ? '' : '<button data-cand-delete>削除</button>'}
+      </div>
+      ${c.body ? `<small class="body" style="white-space:pre-wrap">${esc(c.body)}</small>` : ''}
+    </div>`;
+}
+function renderProjects() {
+  $('#projectList').innerHTML = projectData.projects.map(p => {
+    const live = p.candidates.filter(c => c.state === 'open' || c.state === 'started'), rest = p.candidates.filter(c => !live.includes(c));
+    return `
+    <div class="item envcard" data-project="${esc(p.id)}" style="margin-bottom:14px">
+      <div class="row"><input type="text" data-p="name" maxlength="60" value="${esc(p.name)}" style="flex:1;min-width:0;font-weight:600" aria-label="名前">
+        <button data-project-save>保存</button><button data-project-delete>${deletingProject === p.id ? '候補ごと削除する' : '削除'}</button></div>
+      <label>リポジトリの場所<input type="text" data-p="repo" value="${esc(p.repo)}" placeholder="例：D:\\workspace\\kanbo（WSL の環境なら /home/you/src/kanbo）"></label>
+      <label>実行環境<select data-p="environment_id"><option value="">ルールと既定に任せる</option>${projectData.environments.map(e => `<option value="${esc(e.id)}" ${e.id === p.environment_id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select></label>
+      <label>説明<textarea data-p="description" maxlength="2000" style="min-height:44px" placeholder="何のプロジェクトか。秘書が依頼を読むときの手がかりになります">${esc(p.description)}</textarea></label>
+      <h3>候補（${live.length}件）</h3>
+      ${live.map((c, i) => candidateCard(c, i, live.length)).join('') || '<div class="empty">候補はまだありません。</div>'}
+      <form data-cand-add class="row"><input type="text" maxlength="120" placeholder="候補を足す（タイトル）" style="flex:1;width:auto" aria-label="候補のタイトル"><button type="submit">追加</button></form>
+      ${rest.length ? `<details><summary>済み・見送り（${rest.length}件）</summary>${rest.map((c, i) => candidateCard(c, i, rest.length)).join('')}</details>` : ''}
+    </div>`;
+  }).join('') || '<div class="empty">プロジェクトはまだありません。</div>';
+}
+$('#projectForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const name = $('#projectName').value.trim();
+  if (!name) return;
+  showError(null);
+  api('POST', '/api/projects', { name }).then(() => { $('#projectName').value = ''; return loadProjects(); }).catch(showError);
+});
+$('#projectList').addEventListener('submit', e => {
+  const form = e.target.closest('[data-cand-add]');
+  if (!form) return;
+  e.preventDefault();
+  const input = form.querySelector('input'), title = input.value.trim();
+  if (!title) return;
+  showError(null);
+  api('POST', '/api/projects/' + encodeURIComponent(form.closest('[data-project]').dataset.project) + '/candidates', { title, body: '' }).then(loadProjects).catch(showError);
+});
+$('#projectList').addEventListener('click', e => {
+  const has = sel => e.target.closest(sel), project = has('[data-project]'), cand = has('[data-cand]');
+  if (!project || has('[data-open-task]')) return;
+  const run = p => { showError(null); return p.then(loadProjects).catch(err => { showError(err); return loadProjects(); }); };
+  if (!has('[data-project-delete]') && deletingProject) deletingProject = null;
+  if (cand) {
+    const id = cand.dataset.cand, url = '/api/candidates/' + encodeURIComponent(id), c = projectData.projects.flatMap(p => p.candidates).find(c => c.id === id);
+    if (!c) return;
+    if (has('[data-cand-start]')) return run(api('POST', url + '/start', {}));
+    if (has('[data-cand-up]') || has('[data-cand-down]')) return run(api('POST', url + '/move', { up: !!has('[data-cand-up]') }));
+    if (has('[data-cand-edit]')) { editingCand = id; return renderProjects(); }
+    if (has('[data-cand-cancel]')) { editingCand = null; return renderProjects(); }
+    if (has('[data-cand-save]')) { editingCand = null; return run(api('PUT', url, { title: cand.querySelector('[data-cand-title]').value, body: cand.querySelector('[data-cand-body]').value, state: '' })); }
+    if (has('[data-cand-drop]')) return run(api('PUT', url, { title: c.title, body: c.body, state: 'dropped' }));
+    if (has('[data-cand-reopen]')) return run(api('PUT', url, { title: c.title, body: c.body, state: 'open' }));
+    if (has('[data-cand-delete]')) return run(api('DELETE', url, {}));
+    return;
+  }
+  const id = project.dataset.project, url = '/api/projects/' + encodeURIComponent(id);
+  if (has('[data-project-save]')) {
+    const v = {};
+    for (const el of project.querySelectorAll('[data-p]')) v[el.dataset.p] = el.value;
+    return run(api('PUT', url, v));
+  }
+  if (has('[data-project-delete]')) {
+    // Asked twice: a project takes its candidates with it.
+    if (deletingProject !== id) { deletingProject = id; return renderProjects(); }
+    deletingProject = null;
+    return run(api('DELETE', url, {}));
+  }
 });
 
 // ---- execution environments and routing rules ----
@@ -733,6 +841,7 @@ document.addEventListener('change', e => {
 async function refresh() {
   if (view === 'envs') return;   // loaded on demand: see loadEnvs
   if (view === 'memory') return loadMemoryUnlessEditing();
+  if (view === 'projects') return loadProjectsUnlessEditing();
   if (view === 'graph') return loadGraph();
   const q = query;
   const [st, found] = await Promise.all([api('GET', '/api/state'), q ? api('GET', '/api/search?q=' + encodeURIComponent(q)) : { hits: [] }]);
@@ -783,6 +892,7 @@ $('#viewTasks').addEventListener('click', () => showView('tasks'));
 $('#viewGraph').addEventListener('click', () => showView('graph'));
 $('#viewEnvs').addEventListener('click', () => showView('envs'));
 $('#viewMemory').addEventListener('click', () => showView('memory'));
+$('#viewProjects').addEventListener('click', () => showView('projects'));
 $('#graphCategory').addEventListener('change', e => { graphFilter.category = e.target.value; renderGraph(); });
 $('#graphAll').addEventListener('change', e => { graphFilter.all = e.target.checked; refresh().catch(showError); });
 

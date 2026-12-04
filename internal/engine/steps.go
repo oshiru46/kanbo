@@ -45,18 +45,22 @@ type workAnswer struct {
 	Environment string          `json:"environment"`
 	EnvAction   string          `json:"environment_action"`
 	Settings    []settingChange `json:"environment_settings"`
-	Plan        []planOut       `json:"plan"`
-	DueDate     string          `json:"due_date"`
-	Deadline    string          `json:"deadline"`
-	DueReason   string          `json:"due_reason"`
-	UserAction  bool            `json:"user_action"`
-	Title       string          `json:"title"`
-	Summary     string          `json:"summary"`
-	Research    string          `json:"research"`
-	DraftReply  string          `json:"draft_reply"`
-	Question    string          `json:"question"`
-	Options     []string        `json:"question_options"`
-	Remember    []struct {
+	// Project names the project the answer's candidates belong to.
+	Project        string         `json:"project"`
+	CandidatesAdd  []candidateOut `json:"candidates_add"`
+	CandidateStart string         `json:"candidate_start"`
+	Plan           []planOut      `json:"plan"`
+	DueDate        string         `json:"due_date"`
+	Deadline       string         `json:"deadline"`
+	DueReason      string         `json:"due_reason"`
+	UserAction     bool           `json:"user_action"`
+	Title          string         `json:"title"`
+	Summary        string         `json:"summary"`
+	Research       string         `json:"research"`
+	DraftReply     string         `json:"draft_reply"`
+	Question       string         `json:"question"`
+	Options        []string       `json:"question_options"`
+	Remember       []struct {
 		Text     string `json:"text"`
 		Replaces string `json:"replaces"`
 	} `json:"remember"`
@@ -217,6 +221,8 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 	if err != nil {
 		return err
 	}
+	// What the answer says about a project's candidates holds whatever becomes of the rest of it.
+	e.applyProject(ctx, d, out)
 	// A plan is only taken when it really splits the work and nothing has to be asked first.
 	envs, rules, err := e.Store.Routing(ctx)
 	if err != nil {
@@ -233,7 +239,7 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 			if p.Action != "" {
 				routeAction(&parts[i], envs, named[p.Key])
 			} else if p.Category == store.CategoryCoding {
-				parts[i].Route = store.PickRoute(envs, rules, p.Title+"\n"+p.Instructions, p.Repo)
+				parts[i].Route = e.pickRoute(ctx, envs, rules, p.Title+"\n"+p.Instructions, p.Repo)
 			}
 		}
 		return e.Store.CreatePlan(ctx, root.ID, category(out.Category), parts)
@@ -251,11 +257,11 @@ func (e *Engine) work(ctx context.Context, taskID string) error {
 		return nil
 	}
 	// A coding task answered in one step is routed too, so the graph shows where it would run.
-	return e.Store.RouteStep(ctx, root.ID, strings.TrimSpace(out.Repo), e.routeWhole(envs, rules, out))
+	return e.Store.RouteStep(ctx, root.ID, strings.TrimSpace(out.Repo), e.routeWhole(ctx, envs, rules, out))
 }
 
-func (e *Engine) routeWhole(envs []store.Environment, rules []store.Rule, out workAnswer) store.Route {
-	return store.PickRoute(envs, rules, out.Title+"\n"+out.Summary, strings.TrimSpace(out.Repo))
+func (e *Engine) routeWhole(ctx context.Context, envs []store.Environment, rules []store.Rule, out workAnswer) store.Route {
+	return e.pickRoute(ctx, envs, rules, out.Title+"\n"+out.Summary, strings.TrimSpace(out.Repo))
 }
 
 // runPart turns a coding task that was answered without a plan into a plan of one part, when that part can
@@ -265,7 +271,7 @@ func (e *Engine) runPart(ctx context.Context, envs []store.Environment, rules []
 	if category(out.Category) != store.CategoryCoding || repo == "" || strings.TrimSpace(out.Question) != "" {
 		return store.PlanPart{}, false
 	}
-	route := e.routeWhole(envs, rules, out)
+	route := e.routeWhole(ctx, envs, rules, out)
 	if _, why := e.target(ctx, repo, route.EnvID, route.Agent); why != "" {
 		return store.PlanPart{}, false
 	}
@@ -447,6 +453,7 @@ func (e *Engine) answer(ctx context.Context, d store.TaskDetail, results []stepR
 		StepResults      []stepResult  `json:"step_results"`
 		Workspaces       []workspace   `json:"workspaces"`
 		Environments     []envIn       `json:"environments"`
+		Projects         []projectIn   `json:"projects"`
 		Memory           []memoryIn    `json:"memory"`
 	}{Today: e.today(), MayPlan: results == nil, Due: d.Task.Due, DueSetBy: dueSetBy(d.Task),
 		Title: d.Task.Title, NeedsReply: d.Task.NeedsReply, Sources: []sourceInput{}, Conversation: []msg{},
@@ -460,6 +467,11 @@ func (e *Engine) answer(ctx context.Context, d store.TaskDetail, results []stepR
 		return workAnswer{}, err
 	}
 	in.Environments = e.environmentsIn(envs)
+	projects, err := e.Store.ListProjects(ctx)
+	if err != nil {
+		return workAnswer{}, err
+	}
+	in.Projects = projectsIn(projects, envs)
 	in.Workspaces = []workspace{}
 	for _, env := range envs {
 		for _, dir := range env.Workdirs {

@@ -197,6 +197,27 @@ CREATE TABLE IF NOT EXISTS step_ops (
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS step_ops_step ON step_ops(step_id, id);
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  repo TEXT NOT NULL DEFAULT '',
+  env_id TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS candidates (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  event_id TEXT NOT NULL DEFAULT '',
+  task_id TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS candidates_project ON candidates(project_id, position);
 CREATE TABLE IF NOT EXISTS step_questions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   step_id TEXT NOT NULL,

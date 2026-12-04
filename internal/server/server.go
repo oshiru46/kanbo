@@ -100,6 +100,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/graph", s.graph)
 	s.environmentRoutes(mux)
 	s.memoryRoutes(mux)
+	s.projectRoutes(mux)
 	mux.HandleFunc("POST /api/restart", s.restart)
 	mux.HandleFunc("GET /api/agents", s.agents)
 	mux.HandleFunc("PUT /api/settings", s.saveSettings)
