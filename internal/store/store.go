@@ -69,6 +69,15 @@ CREATE TABLE IF NOT EXISTS events (
   task_id TEXT NOT NULL DEFAULT '',
   received_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS event_images (
+  id TEXT PRIMARY KEY,
+  event_id TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS event_images_event ON event_images(event_id);
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
@@ -315,6 +324,8 @@ type Event struct {
 	ReceivedAt int64  `json:"received_at"`
 	// Agent is the human's choice of agent ("provider" or "provider:model") for the resulting task; empty = default.
 	Agent string `json:"agent"`
+	// Images are the ids of the pictures attached to the message (see images.go).
+	Images []string `json:"images"`
 }
 
 // The channel and sender the server gives a message the user typed in as their own request.
@@ -479,7 +490,13 @@ func scanEvent(row interface{ Scan(...any) error }) (Event, error) {
 }
 
 func getEvent(ctx context.Context, q querier, id string) (Event, error) {
-	return scanEvent(q.QueryRowContext(ctx, `SELECT `+eventCols+` FROM events WHERE id=?`, id))
+	e, err := scanEvent(q.QueryRowContext(ctx, `SELECT `+eventCols+` FROM events WHERE id=?`, id))
+	if err != nil {
+		return e, err
+	}
+	evs := []Event{e}
+	err = fillImages(ctx, q, evs)
+	return evs[0], err
 }
 
 func (s *Store) GetEvent(ctx context.Context, id string) (Event, error) {
@@ -627,7 +644,11 @@ func listEvents(ctx context.Context, q querier, limit int) ([]Event, error) {
 		}
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return out, fillImages(ctx, q, out)
 }
 
 // ---- tasks ----

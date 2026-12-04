@@ -2,6 +2,7 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -88,6 +89,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/state", s.state)
 	mux.HandleFunc("POST /api/events", s.addEvent)
+	mux.HandleFunc("GET /api/images/{id}", s.image)
 	mux.HandleFunc("POST /api/events/{id}/promote", s.promote)
 	mux.HandleFunc("GET /api/tasks/{id}", s.task)
 	mux.HandleFunc("POST /api/tasks/{id}/reply", s.reply)
@@ -128,7 +130,12 @@ func (s *Server) guard(next http.Handler) http.Handler {
 				http.Error(w, "content type must be application/json", http.StatusUnsupportedMediaType)
 				return
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			limit := int64(1 << 20)
+			if r.URL.Path == "/api/events" {
+				// Room for the pictures, which arrive base64-encoded.
+				limit += store.MaxImages * store.MaxImageBytes * 4 / 3
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -148,7 +155,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		status = http.StatusNotFound
 	case errors.Is(err, store.ErrBadState):
 		status = http.StatusConflict
-	case errors.Is(err, store.ErrBadInput):
+	case errors.Is(err, store.ErrBadInput), errors.Is(err, store.ErrBadImage):
 		status = http.StatusBadRequest
 	}
 	if status == http.StatusInternalServerError {
@@ -231,6 +238,8 @@ func (s *Server) addEvent(w http.ResponseWriter, r *http.Request) {
 		From    string `json:"from"`
 		Text    string `json:"text"`
 		Agent   string `json:"agent"`
+		// Images are the pictures to attach, base64 (a data: URL is accepted too).
+		Images []string `json:"images"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -252,10 +261,37 @@ func (s *Server) addEvent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var pics [][]byte
+	for _, enc := range in.Images {
+		if i := strings.Index(enc, ","); strings.HasPrefix(enc, "data:") && i >= 0 {
+			enc = enc[i+1:]
+		}
+		b, err := base64.StdEncoding.DecodeString(enc)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "画像を読み取れません"})
+			return
+		}
+		if _, err := store.CheckImage(b); err != nil {
+			writeErr(w, err)
+			return
+		}
+		pics = append(pics, b)
+	}
+	if len(pics) > store.MaxImages {
+		writeErr(w, fmt.Errorf("%w: 画像は%d枚までです", store.ErrBadImage, store.MaxImages))
+		return
+	}
 	ev, dup, err := s.Store.AddEvent(r.Context(), in.ID, in.Channel, in.From, in.Text, in.Agent)
 	if err != nil {
 		writeErr(w, err)
 		return
+	}
+	if !dup && len(pics) > 0 {
+		if err := s.Store.AddEventImages(r.Context(), ev.ID, pics); err != nil {
+			writeErr(w, err)
+			return
+		}
+		ev, _ = s.Store.GetEvent(r.Context(), ev.ID)
 	}
 	s.changed()
 	status := http.StatusCreated
@@ -527,4 +563,18 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Hub.Notify()
 	writeJSON(w, http.StatusOK, map[string]any{"settings": settings})
+}
+
+// image serves a picture attached to a message.
+func (s *Server) image(w http.ResponseWriter, r *http.Request) {
+	img, err := s.Store.GetImage(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", img.Mime)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Write(img.Data)
 }

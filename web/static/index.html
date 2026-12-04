@@ -117,6 +117,8 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
         <input type="text" id="from" placeholder="送信者（空欄なら自分）" style="flex:1;width:auto" aria-label="送信者">
       </div>
       <textarea id="text" placeholder="依頼や、届いたメッセージを貼り付ける…" required aria-label="本文"></textarea>
+      <div id="pics" class="row" style="gap:6px;flex-wrap:wrap"></div>
+      <div class="row"><label class="field" style="margin:0">画像を付ける <input type="file" id="picFile" accept="image/png,image/jpeg,image/gif,image/webp" multiple></label></div>
       <label class="field" style="margin:0">担当 <select id="agent" data-agent-select="default"></select></label>
       <button class="primary" type="submit">渡す</button>
       <small>秘書がウェブ検索を使うのは、経路が「自分の依頼」で送信者が空欄のときだけです。人から届いた文面を貼るときは、経路か送信者を指定してください。</small>
@@ -243,11 +245,14 @@ async function api(method, url, body) {
 function showError(e) { $('#err').textContent = e ? e.message : ''; }
 async function act(fn) { try { showError(null); await fn(); await refresh(); } catch (e) { showError(e); } }
 
+const imgs = e => (e.images || []).map(id => `<a href="/api/images/${encodeURIComponent(id)}" target="_blank" rel="noopener"><img src="/api/images/${encodeURIComponent(id)}" alt="添付画像" style="max-height:120px;max-width:100%;border:1px solid var(--line);border-radius:4px;margin-top:6px"></a>`).join('');
+
 function renderLists() {
   $('#events').innerHTML = state.events.map(e => `
     <div class="item ${e.task_id ? 'click' : ''}" ${e.task_id ? `data-open="${esc(e.task_id)}"` : ''}>
       <div class="row"><small>${esc(e.channel)} · ${esc(e.from)} · ${time(e.received_at)}</small><div class="spacer"></div>${pill(EVENT_STATE[e.state] || [e.state, ''])}</div>
       <div class="body">${esc(e.text)}</div>
+      ${imgs(e)}
       ${e.reason && e.state !== 'task' ? `<small>${esc(e.reason)}</small>` : ''}
       ${e.state === 'no_task' || e.state === 'error' ? `<div><button data-promote="${esc(e.id)}">タスクにする</button></div>` : ''}
     </div>`).join('') || '<div class="empty">まだ何も届いていません。</div>';
@@ -407,7 +412,7 @@ function renderDetail(d) {
   }
   // With several messages, each can be split off again: that is how a wrong merge by the secretary is undone.
   const many = d.sources.length > 1;
-  h += fold(`元のメッセージ${many ? `（${d.sources.length}件）` : ''}`, d.sources.map(s => `<div class="notice"><small>${esc(s.channel)} · ${esc(s.from)} · ${time(s.received_at)}</small>\n${esc(s.text)}${
+  h += fold(`元のメッセージ${many ? `（${d.sources.length}件）` : ''}`, d.sources.map(s => `<div class="notice"><small>${esc(s.channel)} · ${esc(s.from)} · ${time(s.received_at)}</small>\n${esc(s.text)}${imgs(s)}${
     many ? `\n<button data-split="${esc(s.id)}">別のタスクに分ける</button>` : ''}</div>`).join(''));
   const others = state.tasks.filter(o => o.id !== t.id && o.state !== 'done');
   if (t.state !== 'done' && others.length) {
@@ -929,11 +934,33 @@ $('#q').addEventListener('input', e => {
   searchTimer = setTimeout(() => { query = e.target.value.trim(); refresh().catch(showError); }, 200);
 });
 
+// Pictures to attach: pasted, dropped or chosen. They are sent as data URLs.
+let pics = [];
+const MAX_PICS = 6, MAX_PIC_BYTES = 5 << 20;
+function renderPics() {
+  $('#pics').innerHTML = pics.map((p, i) => `<span style="position:relative"><img src="${p.url}" alt="添付画像" style="height:64px;border:1px solid var(--line);border-radius:4px"><button type="button" data-unpic="${i}" title="外す" style="position:absolute;top:0;right:0">×</button></span>`).join('');
+}
+function addPics(files) {
+  for (const f of files) {
+    if (!/^image/(png|jpeg|gif|webp)$/.test(f.type)) { showError(new Error('png、jpeg、gif、webp の画像だけ付けられます')); continue; }
+    if (f.size > MAX_PIC_BYTES) { showError(new Error('画像は1枚5MB までです')); continue; }
+    if (pics.length >= MAX_PICS) { showError(new Error(`画像は${MAX_PICS}枚までです`)); break; }
+    const r = new FileReader();
+    r.onload = () => { if (pics.length < MAX_PICS) { pics.push({ url: r.result }); renderPics(); } };
+    r.readAsDataURL(f);
+  }
+}
+$('#picFile').addEventListener('change', e => { addPics(e.target.files); e.target.value = ''; });
+$('#form').addEventListener('paste', e => addPics([...e.clipboardData.files]));
+$('#form').addEventListener('dragover', e => e.preventDefault());
+$('#form').addEventListener('drop', e => { e.preventDefault(); addPics([...e.dataTransfer.files]); });
+$('#pics').addEventListener('click', e => { const b = e.target.closest('[data-unpic]'); if (b) { pics.splice(+b.dataset.unpic, 1); renderPics(); } });
+
 $('#form').addEventListener('submit', e => {
   e.preventDefault();
   act(async () => {
-    await api('POST', '/api/events', { channel: $('#channel').value, from: $('#from').value.trim(), text: $('#text').value, agent: $('#agent').value });
-    $('#text').value = '';
+    await api('POST', '/api/events', { channel: $('#channel').value, from: $('#from').value.trim(), text: $('#text').value, agent: $('#agent').value, images: pics.map(p => p.url) });
+    $('#text').value = ''; pics = []; renderPics();
   });
 });
 

@@ -249,6 +249,11 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	}
 	in["task_notes"], in["repository_guide"], in["can_use_web"] = notes, e.guide(ctx, t, wt), t.env.AllowWeb
 	in["scratch_dir"], in["browser"] = scratch, nil
+	if pics, err := e.attachImages(ctx, h, scratch, st.TaskID); err != nil {
+		return fail("添付された画像を作業フォルダに用意できませんでした（" + err.Error() + "）")
+	} else if len(pics) > 0 {
+		in["images"] = pics
+	}
 	if t.env.AllowShell {
 		if b := findBrowser(ctx, h); b != "" {
 			in["browser"] = browserIn(b, scratch, h)
