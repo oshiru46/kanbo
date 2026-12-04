@@ -96,6 +96,25 @@ func TestProjectsAndCandidates(t *testing.T) {
 		t.Errorf("after a request that became no task: %+v", c)
 	}
 
+	// The state of the task shows through: a task waiting for the human's check is not "working".
+	ev2, _, err := s.AddEvent(ctx, "", ChannelManual, SenderSelf, "別の候補を実装して", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, _, err := s.CreateTaskFromEvent(ctx, ev2.ID, "別の候補", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartCandidate(ctx, ids[0], "", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE tasks SET state=? WHERE id=?`, TaskAwaitingApproval, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := s.GetCandidate(ctx, ids[0]); c.State != CandidateStarted || c.TaskState != TaskAwaitingApproval {
+		t.Errorf("task state: %+v", c)
+	}
+
 	if err := s.DeleteCandidate(ctx, ids[1]); err != nil {
 		t.Fatal(err)
 	}

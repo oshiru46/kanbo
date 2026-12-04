@@ -598,6 +598,8 @@ $('#memoryForm').addEventListener('submit', e => {
 
 // ---- projects and their candidates ----
 const CAND_STATE = { open: ['候補', ''], started: ['着手中', 'wait'], done: ['済み', 'go'], dropped: ['見送り', ''] };
+// A started candidate shows the state of its task, worded as on the task screen.
+const candPill = c => (c.state === 'started' || c.state === 'done') && TASK_STATE[c.task_state] ? TASK_STATE[c.task_state] : CAND_STATE[c.state] || [c.state, ''];
 let projectData = { projects: [], environments: [] }, editingCand = null, deletingProject = null;
 // A change elsewhere must not wipe out what is being typed.
 const loadProjectsUnlessEditing = () => document.activeElement && document.activeElement.closest('#projectList') ? null : loadProjects();
@@ -615,7 +617,7 @@ function candidateCard(c, i, n) {
   const live = c.state === 'open' || c.state === 'started';
   return `
     <div class="item" data-cand="${esc(c.id)}">
-      <div class="row">${pill(CAND_STATE[c.state] || [c.state, ''])}<b style="flex:1;min-width:0">${esc(c.title)}</b>
+      <div class="row">${pill(candPill(c))}<b style="flex:1;min-width:0">${esc(c.title)}</b>
         ${c.state === 'open' ? '<button class="primary" data-cand-start>実装する</button>' : ''}
         ${c.task_id ? `<button data-open-task="${esc(c.task_id)}">タスクを見る</button>` : ''}
         ${live ? `<button data-cand-up title="上へ" ${i === 0 ? 'disabled' : ''}>↑</button><button data-cand-down title="下へ" ${i === n - 1 ? 'disabled' : ''}>↓</button>` : ''}

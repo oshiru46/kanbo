@@ -42,7 +42,10 @@ type Candidate struct {
 	Position  int    `json:"position"`
 	// TaskID is the task the candidate was started as; empty while it is only a candidate, or while the
 	// request that starts it has not become a task yet.
-	TaskID    string `json:"task_id"`
+	TaskID string `json:"task_id"`
+	// TaskState is the current state of that task ("" when there is none, or it is gone); the screen shows it
+	// the way the task screen does.
+	TaskState string `json:"task_state"`
 	CreatedAt int64  `json:"created_at"`
 	UpdatedAt int64  `json:"updated_at"`
 }
@@ -69,6 +72,7 @@ func scanCandidates(rows *sql.Rows) ([]Candidate, error) {
 		if err := rows.Scan(&c.ID, &c.ProjectID, &c.Title, &c.Body, &c.Position, &c.CreatedAt, &c.UpdatedAt, &stored, &eventID, &c.TaskID, &taskState, &eventState); err != nil {
 			return nil, err
 		}
+		c.TaskState = taskState
 		switch {
 		case stored == CandidateDropped:
 			c.State = CandidateDropped
