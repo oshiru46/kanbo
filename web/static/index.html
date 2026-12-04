@@ -356,12 +356,13 @@ function past(tr) {
   return '';
 }
 
-// The two ways to accept the secretary's work. Which one is the main button follows the secretary's own
-// judgement of whether something is left for the human to do.
-function approveButtons(t, doneLabel) {
-  const done = cls => `<button class="${cls}" data-approve>${doneLabel}</button>`;
-  const keep = cls => `<button class="${cls}" data-approve data-keep>確認して、やることに残す</button>`;
-  return t.user_action ? keep('primary') + done('') : done('primary') + keep('');
+// The two ways to accept the secretary's work. Order and colour are fixed for every task: "keep" on the left
+// (secondary), "done" on the right (primary). A hint about what is left for the human is a note, never a swap.
+function renderReviewActions(t) {
+  const doneLabel = t.draft ? '返信案を承認して完了' : '確認して完了';
+  const note = t.user_action ? '<small>あなたの作業が残っています。</small>' : '';
+  const draftNote = t.draft ? '<small>承認しても送信はされません。</small>' : '';
+  return `<div class="row" style="margin-top:8px"><button data-approve data-keep>確認して、やることに残す</button><button class="primary" data-approve>${doneLabel}</button>${note}${draftNote}</div>`;
 }
 
 // The detail pane shows, in order: what the secretary says (one short answer or one question), what the human
@@ -390,7 +391,7 @@ function renderDetail(d) {
   // ---- what the human does ----
   if (t.state === 'awaiting_approval') {
     if (t.draft) h += `<h3>返信案</h3><textarea id="draft" style="min-height:180px">${esc(t.draft)}</textarea>`;
-    h += `<div class="row" style="margin-top:8px">${approveButtons(t, t.draft ? '返信案を承認して完了' : '確認して完了')}${t.draft ? '<small>承認しても送信はされません。</small>' : ''}</div>`;
+    h += renderReviewActions(t);
   }
   if (t.state === 'todo') h += `<div class="row"><button class="primary" data-complete>完了にする</button><small>あなたの作業待ちです。</small></div>`;
 
