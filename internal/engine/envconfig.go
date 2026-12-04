@@ -24,7 +24,7 @@ type settingChange struct {
 }
 
 // The schema of the changes, shared by the task's answer and its plan's parts.
-const settingsSchema = `{"type":"array","items":{"type":"object","properties":{"setting":{"type":"string","enum":["workdirs_add","workdirs_remove","allow_shell","auto_run","auto_ops","manual_merge","host_work","herdr","push_repos_add","push_repos_remove","after_merge_add","after_merge_remove","before_merge_add","before_merge_remove","allow_web","guide_repos_add","guide_repos_remove","step_minutes"]},"value":{"type":"string"},"repo":{"type":"string"}},"required":["setting","value","repo"],"additionalProperties":false}}`
+const settingsSchema = `{"type":"array","items":{"type":"object","properties":{"setting":{"type":"string","enum":["workdirs_add","workdirs_remove","allow_shell","auto_run","auto_ops","manual_merge","host_work","herdr","push_repos_add","push_repos_remove","release_push_repos_add","release_push_repos_remove","after_merge_add","after_merge_remove","before_merge_add","before_merge_remove","allow_web","guide_repos_add","guide_repos_remove","step_minutes"]},"value":{"type":"string"},"repo":{"type":"string"}},"required":["setting","value","repo"],"additionalProperties":false}}`
 
 // envSettings are an environment's settings as the secretary is shown them.
 type envSettings struct {
@@ -36,6 +36,7 @@ type envSettings struct {
 	HostWork    bool                 `json:"host_work"`
 	Herdr       bool                 `json:"herdr"`
 	PushRepos   []string             `json:"push_repos"`
+	ReleasePush []string             `json:"release_push_repos"`
 	AfterMerge  []store.MergeCommand `json:"after_merge"`
 	BeforeMerge []store.MergeCommand `json:"before_merge"`
 	AllowWeb    bool                 `json:"allow_web"`
@@ -45,7 +46,7 @@ type envSettings struct {
 }
 
 func settingsOf(env store.Environment) envSettings {
-	s := envSettings{env.Workdirs, env.AllowShell, env.AutoRun, env.AutoOps, env.ManualMerge, env.HostWork, env.Herdr, env.PushRepos, env.AfterMerge, env.BeforeMerge, env.AllowWeb, env.GuideRepos, env.StepMinutes}
+	s := envSettings{env.Workdirs, env.AllowShell, env.AutoRun, env.AutoOps, env.ManualMerge, env.HostWork, env.Herdr, env.PushRepos, env.ReleasePushRepos, env.AfterMerge, env.BeforeMerge, env.AllowWeb, env.GuideRepos, env.StepMinutes}
 	if s.GuideRepos == nil {
 		s.GuideRepos = []string{}
 	}
@@ -54,6 +55,9 @@ func settingsOf(env store.Environment) envSettings {
 	}
 	if s.PushRepos == nil {
 		s.PushRepos = []string{}
+	}
+	if s.ReleasePush == nil {
+		s.ReleasePush = []string{}
 	}
 	if s.AfterMerge == nil {
 		s.AfterMerge = []store.MergeCommand{}
@@ -109,6 +113,7 @@ func applySettings(env store.Environment, changes []settingChange) (store.Enviro
 	lines := []string{}
 	env.Workdirs = append([]string{}, env.Workdirs...)
 	env.PushRepos = append([]string{}, env.PushRepos...)
+	env.ReleasePushRepos = append([]string{}, env.ReleasePushRepos...)
 	env.AfterMerge = append([]store.MergeCommand{}, env.AfterMerge...)
 	env.BeforeMerge = append([]store.MergeCommand{}, env.BeforeMerge...)
 	env.GuideRepos = append([]string{}, env.GuideRepos...)
@@ -157,6 +162,11 @@ next:
 			err = list(c, "作業してよいフォルダ", &env.Workdirs, key == "workdirs_add")
 		case "push_repos_add", "push_repos_remove":
 			err = list(c, "push してよいリポジトリ", &env.PushRepos, key == "push_repos_add")
+		case "release_push_repos_add", "release_push_repos_remove":
+			if key == "release_push_repos_add" && hasPath(env, env.PushRepos, strings.TrimSpace(c.Value)) < 0 {
+				return env, nil, errors.New("取り込み後に push するリポジトリは、先に「push してよいリポジトリ」に入れてください：" + strings.TrimSpace(c.Value))
+			}
+			err = list(c, "取り込み後に push するリポジトリ", &env.ReleasePushRepos, key == "release_push_repos_add")
 		case "guide_repos_add", "guide_repos_remove":
 			err = list(c, "決まりごとのファイルを読むリポジトリ", &env.GuideRepos, key == "guide_repos_add")
 		case "step_minutes":

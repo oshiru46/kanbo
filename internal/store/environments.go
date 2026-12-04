@@ -45,6 +45,9 @@ type Environment struct {
 	AllowShell bool `json:"allow_shell"`
 	// PushRepos are the repositories (or folders of repositories) whose work branch may be pushed.
 	PushRepos []string `json:"push_repos"`
+	// ReleasePushRepos are the repositories whose branch the work was taken into is pushed after taking in.
+	// Empty (the default): releasing stays with the human. Only repositories also in PushRepos count.
+	ReleasePushRepos []string `json:"release_push_repos"`
 	// ManualMerge keeps finished work on its branch until the human takes it in. Off (the default), Kanbo
 	// merges it into the branch it started from as soon as the task's steps are done.
 	ManualMerge bool `json:"manual_merge"`
@@ -104,19 +107,23 @@ type Rule struct {
 	Enabled bool   `json:"enabled"`
 }
 
-const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at,auto_run,allow_shell,push_repos,manual_merge,auto_ops,after_merge,host_work,herdr,step_minutes,guide_repos,allow_web,before_merge`
+const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at,auto_run,allow_shell,push_repos,manual_merge,auto_ops,after_merge,host_work,herdr,step_minutes,guide_repos,allow_web,before_merge,release_push_repos`
 
 func scanEnv(row interface{ Scan(...any) error }) (Environment, error) {
 	var e Environment
-	var dirs, push, after, guide, before string
+	var dirs, push, after, guide, before, release string
 	err := row.Scan(&e.ID, &e.Name, &e.Kind, &e.Target, &e.Agent, &dirs, &e.MaxParallel, &e.Enabled, &e.Default, &e.Auto, &e.CreatedAt,
-		&e.AutoRun, &e.AllowShell, &push, &e.ManualMerge, &e.AutoOps, &after, &e.HostWork, &e.Herdr, &e.StepMinutes, &guide, &e.AllowWeb, &before)
+		&e.AutoRun, &e.AllowShell, &push, &e.ManualMerge, &e.AutoOps, &after, &e.HostWork, &e.Herdr, &e.StepMinutes, &guide, &e.AllowWeb, &before, &release)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, ErrNotFound
 	}
 	e.Workdirs, e.PushRepos, e.AfterMerge, e.GuideRepos = []string{}, []string{}, []MergeCommand{}, []string{}
 	if err == nil && guide != "" {
 		json.Unmarshal([]byte(guide), &e.GuideRepos)
+	}
+	e.ReleasePushRepos = []string{}
+	if err == nil && release != "" {
+		json.Unmarshal([]byte(release), &e.ReleasePushRepos)
 	}
 	e.BeforeMerge = []MergeCommand{}
 	if err == nil && before != "" {
@@ -202,7 +209,7 @@ func cleanList(items []string) []string {
 // Making it the default takes the mark away from any other.
 func (s *Store) SaveEnvironment(ctx context.Context, e Environment) (Environment, error) {
 	e.Name, e.Target, e.Agent, e.Workdirs = strings.TrimSpace(e.Name), strings.TrimSpace(e.Target), strings.TrimSpace(e.Agent), cleanList(e.Workdirs)
-	e.PushRepos, e.GuideRepos = cleanList(e.PushRepos), cleanList(e.GuideRepos)
+	e.PushRepos, e.GuideRepos, e.ReleasePushRepos = cleanList(e.PushRepos), cleanList(e.GuideRepos), cleanList(e.ReleasePushRepos)
 	clean := func(list []MergeCommand, when string) ([]MergeCommand, error) {
 		kept := []MergeCommand{}
 		for _, c := range list {
@@ -244,17 +251,18 @@ func (s *Store) SaveEnvironment(ctx context.Context, e Environment) (Environment
 	after, _ := json.Marshal(e.AfterMerge)
 	before, _ := json.Marshal(e.BeforeMerge)
 	guide, _ := json.Marshal(e.GuideRepos)
+	release, _ := json.Marshal(e.ReleasePushRepos)
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if e.ID == "" {
 			e.ID, e.CreatedAt = newID("env"), nowMS()
-			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				e.ID, e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.Auto, e.CreatedAt,
-				e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb, string(before)); err != nil {
+				e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb, string(before), string(release)); err != nil {
 				return err
 			}
 		} else {
-			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=?, auto_run=?, allow_shell=?, push_repos=?, manual_merge=?, auto_ops=?, after_merge=?, host_work=?, herdr=?, step_minutes=?, guide_repos=?, allow_web=?, before_merge=? WHERE id=?`,
-				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb, string(before), e.ID)
+			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=?, auto_run=?, allow_shell=?, push_repos=?, manual_merge=?, auto_ops=?, after_merge=?, host_work=?, herdr=?, step_minutes=?, guide_repos=?, allow_web=?, before_merge=?, release_push_repos=? WHERE id=?`,
+				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb, string(before), string(release), e.ID)
 			if err != nil {
 				return err
 			}

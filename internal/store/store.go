@@ -268,6 +268,7 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"environments", "auto_run", "INTEGER NOT NULL DEFAULT 0"},
 	{"environments", "allow_shell", "INTEGER NOT NULL DEFAULT 0"},
 	{"environments", "push_repos", "TEXT NOT NULL DEFAULT '[]'"},
+	{"environments", "release_push_repos", "TEXT NOT NULL DEFAULT '[]'"},
 	{"environments", "manual_merge", "INTEGER NOT NULL DEFAULT 0"},
 	{"environments", "auto_ops", "INTEGER NOT NULL DEFAULT 0"},
 	{"environments", "after_merge", "TEXT NOT NULL DEFAULT '[]'"},

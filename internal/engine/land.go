@@ -165,6 +165,7 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 			}
 		}
 		into, err := "", error(errGone)
+		var from, to string
 		if g.root != "" && hasBranch(ctx, g.h, g.root, g.branch) && !inUse(ctx, g.h, g.root, g.branch) {
 			// The human taking in work that already failed its check is overriding it; every other time it is checked.
 			if !(manual && e.checkAlreadyFailed(ctx, taskID, g)) {
@@ -180,7 +181,6 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 			}
 		}
 		if g.root != "" {
-			var from, to string
 			into, from, to, err = merge(ctx, g.h, g.root, g.branch, manual)
 			if err == nil && to != "" {
 				if err := e.Store.SetMergeRange(ctx, g.ids, into, from, to); err != nil {
@@ -190,7 +190,7 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 		}
 		switch {
 		case err == nil:
-			err = e.Store.SetLanding(ctx, taskID, g.ids, store.LandMerged, into+" に取り込みました"+e.afterMerge(ctx, g, into), "変更を取り込みました："+into+" ← "+g.branch)
+			err = e.Store.SetLanding(ctx, taskID, g.ids, store.LandMerged, into+" に取り込みました"+e.afterMergeAndPush(ctx, g, into, to), "変更を取り込みました："+into+" ← "+g.branch)
 		case errors.Is(err, errGone):
 			err = e.Store.SetLanding(ctx, taskID, g.ids, store.LandGone, errGone.Error(), "")
 		default:
@@ -464,4 +464,26 @@ func (e *Engine) Revert(ctx context.Context, taskID string) error {
 		}
 	}
 	return first
+}
+
+// afterMergeAndPush runs the after-merge command, then pushes the branch the work went into when the
+// environment has this repository on both its push list and its release list. The push is skipped when the
+// command failed, so what is built is what goes out. It is never forced; a push that fails (login, the remote
+// moved on) leaves the merge as it is and says so.
+func (e *Engine) afterMergeAndPush(ctx context.Context, g branchGroup, into, to string) string {
+	note := e.afterMerge(ctx, g, into)
+	env, err := e.Store.GetEnvironment(ctx, g.envID)
+	if err != nil || to == "" || into == "" || !g.h.under(ctx, g.root, env.ReleasePushRepos) || !g.h.under(ctx, g.root, env.PushRepos) {
+		return note
+	}
+	if strings.Contains(note, "は失敗しました（終了コード") {
+		return note + "。取り込み後のコマンドが失敗したため、" + into + " は push していません"
+	}
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if _, err := g.h.git(pctx, g.root, "push", "origin", "refs/heads/"+into+":refs/heads/"+into); err != nil {
+		slog.Warn("push after merge failed", "repo", g.root, "branch", into, "err", err)
+		return note + "。" + into + " の push はできませんでした（" + err.Error() + "）。取り込みはそのままです。手作業で push してください"
+	}
+	return note + "。" + into + " を origin に push しました"
 }

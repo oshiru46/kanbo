@@ -733,7 +733,8 @@ function renderEnvs() {
       <small>エージェントは、作業フォルダの外に届くコマンド（ツールのインストールなど）を自分では実行せず、Kanbo に頼みます。オフのときは、コマンドを見て「実行する」か「見送る」を選びます。オンにすると確認なしで実行されます（人から届いた文面を含むタスクは、必ず承認待ちになります）。</small>
       <label class="row" style="gap:5px"><input type="checkbox" data-f="manual_merge" ${e.manual_merge ? 'checked' : ''}> 変更を自動で取り込まない</label>
       <small>オフのとき、タスクのステップがすべて成功すると、変更を元のブランチに自動で取り込みます。衝突などで取り込めないときだけ、タスクの一覧に出ます。</small>
-      <label>push してよいリポジトリ（1行に1つ。空なら push しない。push するのは作業用ブランチだけ）<textarea data-f="push_repos" style="min-height:40px" placeholder="例：${e.kind === 'wsl' ? '/home/you/src/kanbo' : 'D:\\workspace\\kanbo'}">${esc((e.push_repos || []).join('\n'))}</textarea></label>
+      <label>push してよいリポジトリ（1行に1つ。空なら push しない。push するのは作業用ブランチだけ。取り込み後の push は下の欄で別に選ぶ）<textarea data-f="push_repos" style="min-height:40px" placeholder="例：${e.kind === 'wsl' ? '/home/you/src/kanbo' : 'D:\\workspace\\kanbo'}">${esc((e.push_repos || []).join('\n'))}</textarea></label>
+      <label>取り込み後に、取り込み先のブランチ（main など）も push するリポジトリ（1行に1つ。上の「push してよい」にも入れたものだけ有効。空なら手作業のまま。強制 push はしない）<textarea data-f="release_push_repos" style="min-height:40px">${esc((e.release_push_repos || []).join('\n'))}</textarea></label>
       <label>取り込む前に実行する検査のコマンド（作業用ブランチで実行し、失敗したら取り込まない。1行に1つ、「リポジトリのフォルダ =&gt; コマンド」の形。空なら何もしない）<textarea data-f="before_merge" style="min-height:40px" placeholder="例：${e.kind === 'wsl' ? '/home/you/src/kanbo =&gt; go vet ./...' : 'D:\\workspace\\kanbo =&gt; go vet ./...'}">${esc((e.before_merge || []).map(c => c.repo + ' => ' + c.command).join('\n'))}</textarea></label>
       <label>取り込んだ後に実行するコマンド（1行に1つ、「リポジトリのフォルダ =&gt; コマンド」の形。空なら何もしない）<textarea data-f="after_merge" style="min-height:40px" placeholder="例：${e.kind === 'wsl' ? '/home/you/src/kanbo =&gt; make install' : 'D:\\workspace\\kanbo =&gt; powershell -File scripts\\redeploy.ps1'}">${esc((e.after_merge || []).map(c => c.repo + ' => ' + c.command).join('\n'))}</textarea></label>
       <small>変更を取り込んだ直後に、そのリポジトリのフォルダで実行します（ビルドや再起動など）。承認は求めません。</small>
@@ -761,7 +762,7 @@ function cardValues(card) {
   const v = {};
   for (const el of card.querySelectorAll('[data-f]')) {
     const f = el.dataset.f;
-    v[f] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : f === 'workdirs' || f === 'push_repos' || f === 'guide_repos' ? el.value.split('\n')
+    v[f] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : f === 'workdirs' || f === 'push_repos' || f === 'release_push_repos' || f === 'guide_repos' ? el.value.split('\n')
       : f === 'after_merge' || f === 'before_merge' ? el.value.split('\n').filter(l => l.trim()).map(l => { const i = l.indexOf('=>'); return i < 0 ? { repo: l, command: '' } : { repo: l.slice(0, i), command: l.slice(i + 2) }; }) : el.value;
   }
   return v;

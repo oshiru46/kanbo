@@ -182,3 +182,14 @@ func TestApplyMoreSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestReleasePushNeedsPushRepo(t *testing.T) {
+	env := store.Environment{Kind: store.EnvLocal, PushRepos: []string{`D:\workspace\kanbo`}}
+	if _, _, err := applySettings(env, []settingChange{{Setting: "release_push_repos_add", Value: `D:\workspace\other`}}); err == nil {
+		t.Fatal("a repository not allowed to push must not be releasable")
+	}
+	got, lines, err := applySettings(env, []settingChange{{Setting: "release_push_repos_add", Value: `D:\workspace\kanbo`}})
+	if err != nil || len(lines) != 1 || len(got.ReleasePushRepos) != 1 || len(env.ReleasePushRepos) != 0 {
+		t.Fatalf("got %v %v %v", got.ReleasePushRepos, lines, err)
+	}
+}
