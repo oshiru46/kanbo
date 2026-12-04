@@ -232,3 +232,69 @@ func landingBefore(t *testing.T, env *store.Environment, command string) (*harne
 	}
 	return h, repo, steps[1]
 }
+
+// Taking back what was taken in: a revert commit, refused with the repository untouched when it cannot be done.
+func TestRevertTakesBackTheWork(t *testing.T) {
+	ctx := context.Background()
+	h, repo, run := landing(t, store.Environment{}, false, nil)
+	if run.Landed != store.LandMerged {
+		t.Fatalf("landed %q", run.Landed)
+	}
+	if err := h.eng.Revert(ctx, run.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "NOTES.md")); !os.IsNotExist(err) || mustGit(t, repo, "status", "--porcelain") != "" {
+		t.Errorf("the work must be undone and the tree clean: %v", err)
+	}
+	if h.steps()[1].Landed != store.LandReverted {
+		t.Errorf("landed %q", h.steps()[1].Landed)
+	}
+	if err := h.eng.Revert(ctx, run.TaskID); err == nil {
+		t.Error("it cannot be reverted twice")
+	}
+}
+
+func TestRevertRefusesOnConflictAndLeavesTheRepoAlone(t *testing.T) {
+	ctx := context.Background()
+	h, repo, run := landing(t, store.Environment{}, false, nil)
+	commitFile(t, repo, "NOTES.md", "later\n")
+	head := mustGit(t, repo, "rev-parse", "HEAD")
+	err := h.eng.Revert(ctx, run.TaskID)
+	if err == nil || !strings.Contains(err.Error(), "衝突") {
+		t.Fatalf("want a conflict: %v", err)
+	}
+	if mustGit(t, repo, "rev-parse", "HEAD") != head || mustGit(t, repo, "status", "--porcelain") != "" {
+		t.Error("the repository must be as it was")
+	}
+	if got, _ := os.ReadFile(filepath.Join(repo, "NOTES.md")); string(got) != "later\n" {
+		t.Errorf("file: %q", got)
+	}
+}
+
+func TestRevertRefusesWithUncommittedChanges(t *testing.T) {
+	ctx := context.Background()
+	h, repo, run := landing(t, store.Environment{}, false, nil)
+	if err := os.WriteFile(filepath.Join(repo, "NOTES.md"), []byte("draft\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.Revert(ctx, run.TaskID); err == nil || !strings.Contains(err.Error(), "未コミット") {
+		t.Fatalf("want a refusal: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(repo, "NOTES.md")); string(got) != "draft\n" {
+		t.Errorf("file: %q", got)
+	}
+}
+
+func TestRevertAMergeCommit(t *testing.T) {
+	ctx := context.Background()
+	h, repo, run := landing(t, store.Environment{}, false, func(repo string) { commitFile(t, repo, "OTHER.md", "mine\n") })
+	if err := h.eng.Revert(ctx, run.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "NOTES.md")); !os.IsNotExist(err) {
+		t.Errorf("NOTES.md must be gone: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "OTHER.md")); err != nil {
+		t.Errorf("the user's own change must stay: %v", err)
+	}
+}

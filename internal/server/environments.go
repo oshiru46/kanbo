@@ -176,6 +176,7 @@ func (s *Server) decideStep(w http.ResponseWriter, r *http.Request) {
 type Branches interface {
 	Land(ctx context.Context, taskID string) error
 	Discard(ctx context.Context, taskID string) error
+	Revert(ctx context.Context, taskID string) error
 }
 
 // settleBranch is the human deciding about work that was not taken in by itself: merge it, or delete it.
@@ -186,11 +187,14 @@ func (s *Server) settleBranch(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if s.Branches == nil || (in.Action != "merge" && in.Action != "discard") {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "action must be merge or discard"})
+	if s.Branches == nil || (in.Action != "merge" && in.Action != "discard" && in.Action != "revert") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "action must be merge, discard or revert"})
 		return
 	}
 	do := s.Branches.Land
+	if in.Action == "revert" {
+		do = s.Branches.Revert
+	}
 	if in.Action == "discard" {
 		do = s.Branches.Discard
 	}

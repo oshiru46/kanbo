@@ -299,6 +299,7 @@ const OP_STATE = { pending: '承認待ち', allowed: '実行待ち', refused: '�
 
 // What became of the changes a step committed to its work branch.
 function landing(s) {
+  if (s.landed === "merged") return `<small>変更：${esc(s.land_note)}（作業用ブランチ <code>${esc(s.branch)}</code>）</small> <button data-branch-revert="${esc(s.task_id)}">取り込みを取り消す</button>`;
   if (s.landed) return `<small>変更：${esc(s.land_note)}（作業用ブランチ <code>${esc(s.branch)}</code>）</small>`;
   return `<div class="notice ${s.land_note ? 'warn' : ''}">変更は作業用ブランチ <code>${esc(s.branch)}</code> にあります。${s.land_note ? 'まだ取り込んでいません：' + esc(s.land_note) + '。' : 'タスクのステップがすべて終わると、自動で取り込みます。'}
     <div class="row" style="margin-top:6px"><button data-branch-merge="${esc(s.task_id)}">今すぐ取り込む</button><button data-branch-discard="${esc(s.task_id)}">捨てる</button></div></div>`;
@@ -798,14 +799,16 @@ document.addEventListener('click', e => {
   if (mem && e.target.closest('[data-memory-delete]')) { showError(null); return api('DELETE', '/api/memories/' + encodeURIComponent(mem.dataset.memory), {}).then(loadMemory).catch(showError); }
   const forget = e.target.closest('[data-forget]');
   if (forget) { showError(null); renderedKey = ''; return api('DELETE', '/api/memories/' + encodeURIComponent(forget.dataset.forget), {}).then(refresh).catch(showError); }
-  const settle = e.target.closest('[data-branch-merge],[data-branch-discard]');
+  const settle = e.target.closest('[data-branch-merge],[data-branch-discard],[data-branch-revert]');
   if (settle) {
     const merge = settle.hasAttribute('data-branch-merge');
-    if (!merge && !confirm('このタスクの作業用ブランチを削除します。取り込んでいない変更は失われます。')) return;
+    const revert = settle.hasAttribute('data-branch-revert');
+    if (revert && !confirm('この取り込みを打ち消す revert コミットを作ります。')) return;
+    if (!merge && !revert && !confirm('このタスクの作業用ブランチを削除します。取り込んでいない変更は失われます。')) return;
     showError(null);
     const again = () => view === 'graph' ? loadGraph() : refresh();
     // On a refusal the reason is also noted on the branch, so the screen is reloaded either way.
-    return api('POST', `/api/tasks/${encodeURIComponent(merge ? settle.dataset.branchMerge : settle.dataset.branchDiscard)}/branch`, { action: merge ? 'merge' : 'discard' })
+    return api('POST', `/api/tasks/${encodeURIComponent(revert ? settle.dataset.branchRevert : merge ? settle.dataset.branchMerge : settle.dataset.branchDiscard)}/branch`, { action: revert ? 'revert' : merge ? 'merge' : 'discard' })
       .then(again, err => { showError(err); return again(); });
   }
   const ans = e.target.closest('[data-step-answer]');
