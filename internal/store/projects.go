@@ -191,6 +191,9 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 		if n, _ := res.RowsAffected(); n == 0 {
 			return ErrNotFound
 		}
+		if _, err = tx.ExecContext(ctx, `DELETE FROM project_chat WHERE project_id=?`, id); err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM candidates WHERE project_id=?`, id)
 		return err
 	})

@@ -195,7 +195,7 @@ const TASK_STATE = {
   awaiting_approval: ['確認待ち', 'wait'], todo: ['自分の作業待ち', 'wait'], done: ['完了', 'go'], failed: ['失敗', 'bad'],
 };
 const EVENT_STATE = { received: ['分類中', 'run'], task: ['タスク化', 'go'], no_task: ['タスク化しない', ''], error: ['分類失敗', 'bad'] };
-const TRACE_KIND = { triage: '受信の分類', work: '調査と返信案', human_override: '人間による上書き' };
+const TRACE_KIND = { triage: '受信の分類', work: '調査と返信案', chat: 'プロジェクトのチャット', human_override: '人間による上書き' };
 const pill = ([label, cls]) => `<span class="pill ${cls}">${esc(label)}</span>`;
 
 let state = { events: [], tasks: [] };
@@ -626,6 +626,49 @@ function candidateCard(c, i, n) {
       ${c.body ? `<small class="body" style="white-space:pre-wrap">${esc(c.body)}</small>` : ''}
     </div>`;
 }
+// The chat of each project: kept on the server; here only what is shown and the unsent text.
+const chatState = {};
+const chatOf = id => chatState[id] || (chatState[id] = { open: false, messages: [], sending: false, draft: '', error: '' });
+function chatBlock(p) {
+  const c = chatOf(p.id);
+  if (!c.open) return '<div class="row" style="margin-top:10px"><button data-chat-open>このプロジェクトについてAIと話す</button></div>';
+  return `
+    <h3>チャット</h3>
+    <small class="body">プロジェクトの説明と候補を踏まえて答えます。会話だけで、候補の追加や着手はしません。</small>
+    <div data-chat-log style="max-height:320px;overflow:auto;margin:6px 0">
+      ${c.messages.map(m => `<div class="item" style="${m.who === 'human' ? 'margin-left:40px' : 'margin-right:40px'}"><small>${m.who === 'human' ? 'あなた' : '秘書'}</small><div style="white-space:pre-wrap">${esc(m.text)}</div></div>`).join('') || '<div class="empty">まだ会話はありません。</div>'}
+      ${c.sending ? '<div class="empty">考え中…</div>' : ''}
+    </div>
+    ${c.error ? `<div class="notice bad">${esc(c.error)}</div>` : ''}
+    <form data-chat-form class="row"><textarea data-chat-text maxlength="8000" style="min-height:44px;flex:1;width:auto" placeholder="質問や相談を書く（Ctrl+Enter で送信）" aria-label="チャットの発言" ${c.sending ? 'disabled' : ''}>${esc(c.draft)}</textarea>
+      <button class="primary" type="submit" ${c.sending ? 'disabled' : ''}>送信</button></form>
+    <div class="row"><button data-chat-clear ${c.messages.length && !c.sending ? '' : 'disabled'}>履歴を消す</button><button data-chat-close>閉じる</button></div>`;
+}
+async function loadChat(id) {
+  const c = chatOf(id);
+  try { c.messages = (await api('GET', '/api/projects/' + encodeURIComponent(id) + '/chat')).messages; } catch (err) { c.error = String(err.message || err); }
+  renderProjects();
+}
+async function sendChat(id, text) {
+  const c = chatOf(id);
+  c.sending = true; c.error = ''; c.draft = '';
+  c.messages = [...c.messages, { who: 'human', text }];
+  renderProjects();
+  try { c.messages = (await api('POST', '/api/projects/' + encodeURIComponent(id) + '/chat', { text })).messages; }
+  catch (err) { const msg = String(err.message || err); await loadChat(id); c.error = msg; c.draft = text; }
+  c.sending = false;
+  renderProjects();
+  const log = document.querySelector('[data-project="' + CSS.escape(id) + '"] [data-chat-log]');
+  if (log) log.scrollTop = log.scrollHeight;
+}
+$('#projectList').addEventListener('input', e => {
+  const t = e.target.closest('[data-chat-text]');
+  if (t) chatOf(t.closest('[data-project]').dataset.project).draft = t.value;
+});
+$('#projectList').addEventListener('keydown', e => {
+  const t = e.target.closest('[data-chat-text]');
+  if (t && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); t.form.requestSubmit(); }
+});
 function renderProjects() {
   $('#projectList').innerHTML = projectData.projects.map(p => {
     const live = p.candidates.filter(c => c.state === 'open' || c.state === 'started'), rest = p.candidates.filter(c => !live.includes(c));
@@ -640,6 +683,7 @@ function renderProjects() {
       ${live.map((c, i) => candidateCard(c, i, live.length)).join('') || '<div class="empty">候補はまだありません。</div>'}
       <form data-cand-add class="row"><input type="text" maxlength="120" placeholder="候補を足す（タイトル）" style="flex:1;width:auto" aria-label="候補のタイトル"><button type="submit">追加</button></form>
       ${rest.length ? `<details><summary>済み・見送り（${rest.length}件）</summary>${rest.map((c, i) => candidateCard(c, i, rest.length)).join('')}</details>` : ''}
+      ${chatBlock(p)}
     </div>`;
   }).join('') || '<div class="empty">プロジェクトはまだありません。</div>';
 }
@@ -651,6 +695,13 @@ $('#projectForm').addEventListener('submit', e => {
   api('POST', '/api/projects', { name }).then(() => { $('#projectName').value = ''; return loadProjects(); }).catch(showError);
 });
 $('#projectList').addEventListener('submit', e => {
+  const chat = e.target.closest('[data-chat-form]');
+  if (chat) {
+    e.preventDefault();
+    const id = chat.closest('[data-project]').dataset.project, text = chat.querySelector('textarea').value.trim();
+    if (text && !chatOf(id).sending) sendChat(id, text);
+    return;
+  }
   const form = e.target.closest('[data-cand-add]');
   if (!form) return;
   e.preventDefault();
@@ -678,6 +729,11 @@ $('#projectList').addEventListener('click', e => {
     return;
   }
   const id = project.dataset.project, url = '/api/projects/' + encodeURIComponent(id);
+  if (has('[data-chat-open]')) { chatOf(id).open = true; renderProjects(); return loadChat(id); }
+  if (has('[data-chat-close]')) { chatOf(id).open = false; return renderProjects(); }
+  if (has('[data-chat-clear]')) {
+    return api('DELETE', url + '/chat', {}).then(() => { const c = chatOf(id); c.messages = []; c.error = ''; renderProjects(); }).catch(showError);
+  }
   if (has('[data-project-save]')) {
     const v = {};
     for (const el of project.querySelectorAll('[data-p]')) v[el.dataset.p] = el.value;

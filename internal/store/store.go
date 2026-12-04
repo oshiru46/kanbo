@@ -227,6 +227,14 @@ CREATE TABLE IF NOT EXISTS candidates (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS candidates_project ON candidates(project_id, position);
+CREATE TABLE IF NOT EXISTS project_chat (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL,
+  who TEXT NOT NULL,
+  text TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS project_chat_project ON project_chat(project_id, id);
 CREATE TABLE IF NOT EXISTS step_questions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   step_id TEXT NOT NULL,
