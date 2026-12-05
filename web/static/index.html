@@ -8,7 +8,8 @@
 :root{color-scheme:dark;--bg:#111318;--panel:#191c23;--line:#30343e;--text:#e8eaf0;--muted:#a0a7b6;--accent:#a8a2ff;--green:#62d6a6;--warn:#f0b55a;--bad:#f08080}
 @media (prefers-color-scheme: light){:root{color-scheme:light;--bg:#f4f5f8;--panel:#fff;--line:#dce0e8;--text:#232735;--muted:#646d80;--accent:#5145b8;--green:#087e57;--warn:#9a6200;--bad:#b3261e}}
 *{box-sizing:border-box}
-body{margin:0;font:14px/1.65 system-ui,sans-serif;background:var(--bg);color:var(--text);height:100vh;display:flex;flex-direction:column}
+body{margin:0;font:14px/1.65 system-ui,sans-serif;background:var(--bg);color:var(--text);height:100vh;display:flex;flex-direction:row}
+#main{flex:1;min-width:0;display:flex;flex-direction:column;height:100vh}
 header{display:flex;align-items:center;gap:12px;padding:10px 18px;border-bottom:1px solid var(--line)}
 .brand{font-size:18px;font-weight:750}.brand span{color:var(--accent)}
 .muted,small{color:var(--muted)}.spacer{flex:1}
@@ -84,24 +85,48 @@ p.muted{margin:0 0 10px}
 @keyframes pulse{50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 30%,transparent)}}
 @media (prefers-reduced-motion: reduce){.node.running{animation:none}}
 @media(max-width:980px){.graphbody{grid-template-columns:1fr}#stepDetail{border-left:0;border-top:1px solid var(--line)}}
+
+/* left rail: projects and the items outside them in one narrow column */
+#rail{flex:none;width:60px;display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 0;border-right:1px solid var(--line);background:var(--panel);overflow-y:auto;overflow-x:hidden}
+#rail .logo{color:var(--accent);font-weight:750;font-size:18px;margin-bottom:4px}
+#rail .rsep{width:30px;border-top:1px solid var(--line);margin:2px 0}
+#rail .rbot{margin-top:auto;display:flex;flex-direction:column;gap:6px;align-items:center}
+.ico{position:relative;width:42px;height:42px;flex:none;display:flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:50%;background:var(--bg);cursor:pointer;font-size:18px;user-select:none;padding:0;color:var(--text)}
+.ico.proj{border-radius:11px;font-weight:700;font-size:16px}
+.ico:hover{border-color:var(--accent)}.ico.on{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
+.ico .pm{position:absolute;top:-5px;left:-5px;width:16px;height:16px;border-radius:5px;background:var(--accent);color:var(--bg);font-size:10px;font-weight:800;line-height:16px;text-align:center}
+.ico .badge{position:absolute;right:-4px;bottom:-4px;min-width:17px;height:17px;border-radius:9px;background:var(--warn);color:var(--bg);font-size:10px;font-weight:700;line-height:17px;text-align:center;padding:0 4px}
+.ico .badge.bad{background:var(--bad)}.ico .badge.run{background:var(--accent);left:-4px;right:auto}
+.ico.dragging{opacity:.4}.ico.over{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.tabs{display:flex;gap:4px;padding:8px 18px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.tabs button{border-radius:7px 7px 0 0;border-bottom:0;background:transparent}
+.tabs button.on{background:var(--panel);border-color:var(--accent);font-weight:700}
+#projects{flex:1;min-height:0;overflow:auto}
+.pscreen{padding:14px 18px;max-width:1300px}
+.phead{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.phead h1{margin:0}
+.panels{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;margin-top:12px}
+.panel{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:10px 12px}
+.panel h3{margin:0 0 6px}
+.panel .li{display:flex;gap:8px;align-items:center;padding:3px 0;border-top:1px solid var(--line)}.panel .li:first-of-type{border-top:0}
+.board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}
+.dock{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:18px;padding-top:6px;border-top:1px solid var(--line)}
+@media(max-width:980px){.dock,.board{grid-template-columns:1fr}}
 code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:1px 5px}
 @media(max-width:980px){.settings{grid-template-columns:1fr}}
 @media(max-width:980px){#detail{overflow:visible}.dbody{overflow:visible}.dchat{position:sticky;bottom:0}body{height:auto}.shell{grid-template-columns:1fr}.pane{border-right:0;border-bottom:1px solid var(--line);overflow:visible}}
 </style>
 </head>
 <body>
+<nav id="rail" aria-label="プロジェクトと全体の項目"></nav>
+<div id="main">
 <header>
   <div class="brand"><span>✳</span> Kanbo <small id="ver" title="動いている Kanbo の版"></small></div>
-  <button id="viewTasks" class="primary">タスク</button>
-  <button id="viewGraph">AIの処理</button>
-  <button id="viewEnvs">実行環境</button>
-  <button id="viewProjects">プロジェクト</button>
-  <button id="viewMemory">覚えていること</button>
   <div class="spacer"></div>
   <span id="err"></span>
-  <button id="settingsBtn" aria-expanded="false" aria-controls="settings">エージェント設定</button>
   <span class="pill" id="conn">接続中…</span>
 </header>
+<div id="setTabs" class="tabs" hidden><button data-settab="agent">エージェント</button><button data-settab="envs">実行環境</button><button data-settab="memory">覚えていること</button></div>
 <section id="settings" class="settings" hidden>
   <div>
     <h2>エージェントの状態</h2>
@@ -156,14 +181,12 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
   </div>
 </section>
 <section id="projects" hidden>
-  <div class="envbody" style="grid-template-columns:minmax(0,860px)">
-    <div>
-      <h2>プロジェクト</h2>
-      <p class="muted">続けて取り組んでいるものと、そこで「やるかもしれないこと」の候補です。候補はタスクではないので、期限もリマインドもなく、秘書が自分から着手することもありません。「実装する」を押すか、秘書に「〇〇の△△を実装して」と頼むと、タスクになります。候補は、秘書に「これを〇〇の候補に入れて」と頼んでも足せます。</p>
-      <form id="projectForm" class="row" style="margin-bottom:12px"><input type="text" id="projectName" maxlength="60" placeholder="新しいプロジェクトの名前（例：Kanbo）" style="flex:1;width:auto" aria-label="新しいプロジェクトの名前"><button class="primary" type="submit">追加</button></form>
-      <div id="projectList"></div>
-    </div>
-  </div>
+  <form id="projectForm" class="pscreen" hidden>
+    <h2>プロジェクトを追加</h2>
+    <p class="muted">続けて取り組んでいるものです。進め方の種類で、画面に出るタブと概要が変わります。候補はタスクではなく、秘書が自分から着手することもありません。</p>
+    <div class="row"><input type="text" id="projectName" maxlength="60" placeholder="新しいプロジェクトの名前（例：Kanbo）" style="flex:1;width:auto" aria-label="新しいプロジェクトの名前"><select id="projectKind" aria-label="進め方の種類"></select><button class="primary" type="submit">追加</button></div>
+  </form>
+  <div id="projectList"></div>
 </section>
 <section id="memory" hidden>
   <div class="envbody" style="grid-template-columns:minmax(0,760px)">
@@ -195,6 +218,7 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
     </div>
   </div>
 </section>
+</div>
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -243,7 +267,17 @@ function renderMeta() {
   $('#agent').value = keep;
 }
 async function loadMeta() { meta = await api('GET', '/api/agents'); renderMeta(); renderedKey = ''; }
-let selected = ['#graph', '#envs', '#memory', '#projects'].includes(location.hash) ? null : decodeURIComponent(location.hash.slice(1)) || null;   // selected task id, kept in the URL
+// The address says what is shown: a task id, or graph, settings/<tab>, project/<id>.
+const hashView = (() => {
+  const h = decodeURIComponent(location.hash.slice(1));
+  if (h === 'graph') return { view: 'graph' };
+  if (h === 'envs' || h === 'memory') return { view: 'settings', tab: h };
+  if (h === 'settings' || h.startsWith('settings/')) return { view: 'settings', tab: h.split('/')[1] || 'agent' };
+  if (h === 'projects') return { view: 'project', project: '' };
+  if (h.startsWith('project/')) return { view: 'project', project: h.slice(8) };
+  return { view: 'tasks', task: h || null };
+})();
+let selected = hashView.task || null;   // selected task id, kept in the URL
 let renderedKey = '';     // what the detail pane currently shows; avoids clobbering text being typed
 
 async function api(method, url, body) {
@@ -285,8 +319,10 @@ function renderLists() {
       ${t.state === 'waiting_human' && t.question ? `<small class="body">質問：${esc(t.question)}</small>` : t.summary && t.state !== 'done' ? `<small class="body">${esc(t.summary)}</small>` : ''}
     </div>`;
   // Unfinished tasks whose date is within a week come first, soonest first: this is the reminder.
-  const soon = state.tasks.filter(t => t.state !== 'done' && t.due && daysUntil(t.due) <= SOON_DAYS).sort(byDue);
-  const rest = state.tasks.filter(t => !soon.includes(t)).sort((a, b) => (order[a.state] - order[b.state]) || byDue(a, b) || (b.created_at - a.created_at));
+  const shown = taskFilter === 'attention' ? state.tasks.filter(t => NEEDS_ME.includes(t.state)) : state.tasks;
+  document.querySelector('#shell .pane:nth-child(2) h2').textContent = taskFilter === 'attention' ? 'タスク（要対応だけ）' : 'タスク';
+  const soon = shown.filter(t => t.state !== 'done' && t.due && daysUntil(t.due) <= SOON_DAYS).sort(byDue);
+  const rest = shown.filter(t => !soon.includes(t)).sort((a, b) => (order[a.state] - order[b.state]) || byDue(a, b) || (b.created_at - a.created_at));
   // Steps that would change files and wait for a go-ahead come before everything else.
   const waiting = (state.waiting_steps || []).map(w => `
     <div class="item">
@@ -584,24 +620,29 @@ async function loadStepLog() {
   if (grew) renderGraph();
 }
 
-// The two views share the page: the task panes, or the step graph.
-let view = ['#graph', '#envs', '#memory', '#projects'].includes(location.hash) ? location.hash.slice(1) : 'tasks';
-function showView(next) {
+// The views share the page: the task panes, the step graph, a project, or the settings.
+let view = hashView.view, curProject = hashView.project || '', setTab = hashView.tab || 'agent', taskFilter = 'all';
+function showView(next, arg) {
   view = next;
+  if (next === 'project' && arg !== undefined) curProject = arg;
+  if (next === 'settings' && arg) setTab = arg;
+  if (next === 'tasks') taskFilter = arg === 'attention' ? 'attention' : 'all';
+  railSel = next === 'tasks' ? (arg === 'attention' ? 'g:attention' : arg === 'inbox' ? 'g:inbox' : 'g:tasks') : next === 'graph' ? 'g:processing' : next === 'settings' ? 'set' : 'p:' + curProject;
   $('#shell').hidden = view !== 'tasks';
   $('#graph').hidden = view !== 'graph';
-  $('#envs').hidden = view !== 'envs';
-  $('#memory').hidden = view !== 'memory';
-  $('#projects').hidden = view !== 'projects';
-  $('#viewTasks').classList.toggle('primary', view === 'tasks');
-  $('#viewGraph').classList.toggle('primary', view === 'graph');
-  $('#viewEnvs').classList.toggle('primary', view === 'envs');
-  $('#viewMemory').classList.toggle('primary', view === 'memory');
-  $('#viewProjects').classList.toggle('primary', view === 'projects');
-  history.replaceState(null, '', view === 'tasks' ? '#' + encodeURIComponent(selected || '') : '#' + view);
-  (view === 'envs' ? loadEnvs() : view === 'memory' ? loadMemory() : view === 'projects' ? loadProjects() : refresh()).catch(showError);
+  $('#projects').hidden = view !== 'project';
+  $('#setTabs').hidden = view !== 'settings';
+  $('#settings').hidden = !(view === 'settings' && setTab === 'agent');
+  $('#envs').hidden = !(view === 'settings' && setTab === 'envs');
+  $('#memory').hidden = !(view === 'settings' && setTab === 'memory');
+  for (const b of $('#setTabs').children) b.classList.toggle('on', b.dataset.settab === setTab);
+  history.replaceState(null, '', view === 'tasks' ? '#' + encodeURIComponent(selected || '') : view === 'graph' ? '#graph' : view === 'settings' ? '#settings/' + setTab : '#project/' + encodeURIComponent(curProject));
+  renderRail();
+  if (view === 'tasks') renderLists();
+  if (view === 'project' && curProject !== 'new') loadChat(curProject).catch(showError);
+  (view === 'settings' ? (setTab === 'envs' ? loadEnvs() : setTab === 'memory' ? loadMemory() : loadMeta()) : view === 'project' ? loadProjects() : refresh()).catch(showError);
 }
-
+$('#setTabs').addEventListener('click', e => { const b = e.target.closest('[data-settab]'); if (b) showView('settings', b.dataset.settab); });
 // ---- what the secretary remembers ----
 // A change elsewhere must not wipe out a correction that is being typed.
 const loadMemoryUnlessEditing = () => document.activeElement && document.activeElement.closest('#memoryList') ? null : loadMemory();
@@ -622,16 +663,88 @@ $('#memoryForm').addEventListener('submit', e => {
   api('POST', '/api/memories', { text }).then(() => { $('#memoryText').value = ''; return loadMemory(); }).catch(showError);
 });
 
+
+// ---- the left rail: projects and the items outside them, in one column, in the order the user keeps ----
+const GLOBAL_ITEMS = { 'g:inbox': ['📥', '受信箱'], 'g:attention': ['❗', '要対応'], 'g:tasks': ['☑', '全タスク'], 'g:processing': ['⚡', 'AIの処理状況（全体）'] };
+let navData = { items: [], kinds: [] }, railSel = 'g:tasks', dragNav = null;
+function railBadges(id) {
+  const tasks = state.tasks || [];
+  if (id === 'g:inbox') { const n = (state.events || []).filter(e => e.state === 'received' || e.state === 'error').length; return n ? `<span class="badge">${n}</span>` : ''; }
+  if (id === 'g:attention') { const n = tasks.filter(t => NEEDS_ME.includes(t.state)).length + (state.waiting_steps || []).length; return n ? `<span class="badge">${n}</span>` : ''; }
+  if (id === 'g:processing') { const r = tasks.filter(t => t.state === 'running').length, f = tasks.filter(t => t.state === 'failed').length; return (f ? `<span class="badge bad">${f}</span>` : '') + (r ? `<span class="badge run">${r}</span>` : ''); }
+  if (id.startsWith('p:')) { const p = projectData.projects.find(p => p.id === id.slice(2)); const n = p ? p.candidates.filter(c => NEEDS_ME.includes(c.task_state)).length : 0; return n ? `<span class="badge">${n}</span>` : ''; }
+  return '';
+}
+function renderRail() {
+  if (dragNav) return;
+  const items = navData.items.map(it => {
+    if (it.type === 'project') {
+      const p = projectData.projects.find(p => p.id === it.project_id);
+      return p ? `<button class="ico proj ${railSel === it.id ? 'on' : ''}" draggable="true" data-nav="${esc(it.id)}" title="プロジェクト：${esc(p.name)}"><span class="pm">P</span>${esc([...p.name][0] || '?')}${railBadges(it.id)}</button>` : '';
+    }
+    const g = GLOBAL_ITEMS[it.id];
+    return g ? `<button class="ico ${railSel === it.id ? 'on' : ''}" draggable="true" data-nav="${esc(it.id)}" title="${g[1]}">${g[0]}${railBadges(it.id)}</button>` : '';
+  }).join('');
+  $('#rail').innerHTML = `<div class="logo" title="Kanbo">✳</div>${items}<button class="ico" data-nav-new title="プロジェクトを追加">＋</button>
+    <div class="rbot"><button class="ico ${railSel === 'set' ? 'on' : ''}" data-nav-set title="設定（エージェント・実行環境・覚えていること）">⚙</button></div>`;
+}
+$('#rail').addEventListener('click', e => {
+  if (e.target.closest('[data-nav-set]')) return showView('settings');
+  if (e.target.closest('[data-nav-new]')) return showView('project', 'new');
+  const b = e.target.closest('[data-nav]');
+  if (!b) return;
+  const id = b.dataset.nav;
+  if (id.startsWith('p:')) return showView('project', id.slice(2));
+  if (id === 'g:processing') return showView('graph');
+  showView('tasks', id === 'g:attention' ? 'attention' : id === 'g:inbox' ? 'inbox' : '');
+  if (id === 'g:inbox') $('#events').scrollIntoView({ block: 'start' });
+});
+$('#rail').addEventListener('dragstart', e => {
+  const b = e.target.closest('[data-nav]');
+  if (!b) return;
+  dragNav = b.dataset.nav; b.classList.add('dragging');
+  e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragNav);
+});
+$('#rail').addEventListener('dragover', e => {
+  const b = e.target.closest('[data-nav]');
+  if (!dragNav || !b) return;
+  e.preventDefault();
+  for (const x of $('#rail').querySelectorAll('.over')) x.classList.remove('over');
+  if (b.dataset.nav !== dragNav) b.classList.add('over');
+});
+$('#rail').addEventListener('dragend', () => { dragNav = null; renderRail(); });
+$('#rail').addEventListener('drop', e => {
+  const b = e.target.closest('[data-nav]');
+  if (!dragNav || !b) return;
+  e.preventDefault();
+  const ids = [...$('#rail').querySelectorAll('[data-nav]')].map(x => x.dataset.nav), from = ids.indexOf(dragNav), to = ids.indexOf(b.dataset.nav);
+  dragNav = null;
+  if (from < 0 || to < 0 || from === to) return renderRail();
+  ids.splice(to, 0, ids.splice(from, 1)[0]);
+  // Show the new order at once; the server's answer is what is kept.
+  const byId = Object.fromEntries(navData.items.map(i => [i.id, i]));
+  navData.items = ids.map(i => byId[i]).filter(Boolean);
+  renderRail();
+  api('PUT', '/api/nav/order', { items: ids }).then(r => { navData.items = r.items; renderRail(); }).catch(err => { showError(err); return loadProjects(); });
+});
+
 // ---- projects and their candidates ----
 const CAND_STATE = { open: ['候補', ''], started: ['着手中', 'wait'], done: ['済み', 'go'], dropped: ['見送り', ''] };
 // A started candidate shows the state of its task, worded as on the task screen.
 const candPill = c => (c.state === 'started' || c.state === 'done') && TASK_STATE[c.task_state] ? TASK_STATE[c.task_state] : CAND_STATE[c.state] || [c.state, ''];
-let projectData = { projects: [], environments: [] }, editingCand = null, deletingProject = null;
+let projectData = { projects: [], environments: [], kinds: [] }, editingCand = null, deletingProject = null;
 // A change elsewhere must not wipe out what is being typed.
 const loadProjectsUnlessEditing = () => document.activeElement && document.activeElement.closest('#projectList') ? null : loadProjects();
+// Loads the projects and the order of the rail, and the AI's work of the project on show.
 async function loadProjects() {
-  projectData = await api('GET', '/api/projects');
-  renderProjects();
+  const [pd, nv] = await Promise.all([api('GET', '/api/projects'), api('GET', '/api/nav')]);
+  projectData = pd; navData = nv;
+  if (curProject !== 'new' && !projectData.projects.some(p => p.id === curProject)) curProject = (projectData.projects[0] || {}).id || 'new';
+  if (view === 'project' && curProject !== 'new') {
+    try { projAct[curProject] = (await api('GET', '/api/projects/' + encodeURIComponent(curProject) + '/activity')).activity; } catch (err) { showError(err); }
+  }
+  renderRail();
+  if (view === 'project') renderProjects();
 }
 function candidateCard(c, i, n) {
   if (editingCand === c.id) return `
@@ -656,7 +769,7 @@ function candidateCard(c, i, n) {
 }
 // The chat of each project: kept on the server; here only what is shown and the unsent text.
 const chatState = {};
-const chatOf = id => chatState[id] || (chatState[id] = { open: false, messages: [], sending: false, draft: '', error: '' });
+const chatOf = id => chatState[id] || (chatState[id] = { open: true, messages: [], sending: false, draft: '', error: '' });
 function chatBlock(p) {
   const c = chatOf(p.id);
   if (!c.open) return '<div class="row" style="margin-top:10px"><button data-chat-open>このプロジェクトについてAIと話す</button></div>';
@@ -728,24 +841,79 @@ async function sendInstruction(id) {
   s.sending = false;
   await loadProjects();
 }
+// ---- the project screen: tabs and overview panels that follow the project's kind ----
+const PTAB = { overview: '概要', board: 'かんばん', processing: 'AIの処理', candidates: '候補', settings: 'プロジェクト設定' };
+const NEEDS_ME = ['waiting_human', 'awaiting_approval', 'todo', 'failed'];
+const projTab = {}, projAct = {};
+const DEFAULT_KIND = { id: 'other', label: 'その他', tabs: ['overview', 'board', 'processing', 'candidates', 'settings'], panels: ['needs', 'tasks', 'active', 'candidates', 'env', 'timeline'] };
+const kindOf = p => (projectData.kinds || []).find(k => k.id === p.kind) || DEFAULT_KIND;
+const actOf = id => projAct[id] || { counts: {}, tasks: [] };
+const taskLine = t => `<div class="li">${pill(TASK_STATE[t.state] || [t.state, ''])}<span style="flex:1;min-width:0;overflow-wrap:anywhere">${esc(t.title)}</span><button data-open-task="${esc(t.id)}">開く</button></div>`;
+const panelCard = (title, body, n) => `<div class="panel"><h3>${title}${n == null ? '' : ` <span class="pill">${n}</span>`}</h3>${body || '<small>なし</small>'}</div>`;
+const taskPanel = (title, list) => panelCard(title, list.slice(0, 8).map(taskLine).join('') + (list.length > 8 ? `<small>ほか${list.length - 8}件</small>` : ''), list.length);
+const stepsOf = a => a.tasks.flatMap(t => t.steps.map(s => ({ ...s, task: t })));
+// Panels that need data the app does not keep yet (schedule, people, topics, findings, sources, due, decisions) are left out.
+const PANELS = {
+  needs: (p, a) => taskPanel('あなたの番', a.tasks.filter(t => NEEDS_ME.includes(t.state))),
+  tasks: (p, a) => panelCard('タスク', Object.entries(a.tasks.reduce((m, t) => (m[t.state] = (m[t.state] || 0) + 1, m), {})).map(([s, n]) => `<div class="li">${pill(TASK_STATE[s] || [s, ''])}<b>${n}</b></div>`).join(''), a.tasks.length),
+  active: (p, a) => taskPanel('進行中', a.tasks.filter(t => t.state === 'running' || t.state === 'triaged')),
+  devActive: (p, a) => taskPanel('進行中の実装', a.tasks.filter(t => t.state === 'running' || t.state === 'triaged')),
+  waiting: (p, a) => taskPanel('相手の返事待ち・回答待ち', a.tasks.filter(t => t.state === 'waiting_human')),
+  drafts: (p, a) => taskPanel('確認待ちの下書き', a.tasks.filter(t => t.state === 'awaiting_approval')),
+  branches: (p, a) => { const l = stepsOf(a).filter(s => s.branch && !s.landed); return panelCard('取り込み前のブランチ', l.slice(0, 8).map(s => `<div class="li"><code>${esc(s.branch)}</code><span style="flex:1;min-width:0">${esc(s.task.title)}</span><button data-open-task="${esc(s.task.id)}">開く</button></div>`).join(''), l.length); },
+  failed: (p, a) => { const l = stepsOf(a).filter(s => s.state === 'failed'); return panelCard('失敗したステップ', l.slice(0, 8).map(s => `<div class="li">${pill(STEP_STATE.failed)}<span style="flex:1;min-width:0">${esc(s.title)}<br><small>${esc(s.task.title)}</small></span><button data-open-task="${esc(s.task.id)}">開く</button></div>`).join(''), l.length); },
+  candidates: p => { const l = p.candidates.filter(c => c.state === 'open'); return panelCard('候補', l.slice(0, 6).map(c => `<div class="li"><span style="flex:1;min-width:0">${esc(c.title)}</span></div>`).join('') + (kindOf(p).tabs.includes('candidates') ? '<div><button data-ptab="candidates">候補のタブへ</button></div>' : ''), l.length); },
+  env: p => panelCard('実行環境', `<div>${esc((projectData.environments.find(e => e.id === p.environment_id) || {}).name || 'ルールと既定に任せる')}</div>${p.repo ? `<small>リポジトリ：<code>${esc(p.repo)}</code></small>` : ''}<div><button data-goto-set="envs">実行環境の設定へ</button></div>`),
+  timeline: (p, a) => panelCard('最近の動き', [...a.tasks].sort((x, y) => y.updated_at - x.updated_at).slice(0, 6).map(t => `<div class="li"><small>${time(t.updated_at)}</small>${pill(TASK_STATE[t.state] || [t.state, ''])}<span style="flex:1;min-width:0">${esc(t.title)}</span></div>`).join('')),
+};
+const memoryPanel = () => panelCard('覚えていること', '<small>秘書が覚えていることは、プロジェクトをまたいで共通です。</small><div><button data-goto-set="memory">開く（設定）</button></div>');
+function projectBoard(a) {
+  const col = (title, list) => `<div><h2>${title}（${list.length}）</h2>${list.map(t => `<div class="item"><div class="row">${pill(TASK_STATE[t.state] || [t.state, ''])}<div class="spacer"></div><small>${time(t.updated_at)}</small></div><div>${esc(t.title)}</div><div class="row" style="margin-top:6px"><button data-open-task="${esc(t.id)}">タスクを開く</button></div></div>`).join('') || '<div class="empty">なし</div>'}</div>`;
+  return `<div class="board">${col('あなたの番', a.tasks.filter(t => NEEDS_ME.includes(t.state)))}${col('進行中', a.tasks.filter(t => t.state === 'running' || t.state === 'triaged'))}${col('完了', a.tasks.filter(t => t.state === 'done'))}</div>`;
+}
+function projectProcessing(a) {
+  const c = a.counts || {}, live = s => ['queued', 'running', 'approval', 'failed'].includes(s.state);
+  const stepLine = s => `<div class="li">${pill(STEP_STATE[s.state] || [s.state, ''])}<span style="flex:1;min-width:0;overflow-wrap:anywhere">${esc(s.title)}${s.error ? `<br><small>${esc(s.error)}</small>` : ''}${s.branch ? `<br><small><code>${esc(s.branch)}</code></small>` : ''}</span><small>${s.started_at ? time(s.started_at) : ''}</small></div>`;
+  return `<div class="row" style="margin:12px 0">${['running', 'queued', 'approval', 'failed', 'done'].map(k => `<span>${pill(STEP_STATE[k])} <b>${c[k] || 0}</b></span>`).join('')}<small>このプロジェクトの候補から始まったタスクの、いまのラウンドのステップです。</small></div>
+    ${a.tasks.map(t => { const liveSteps = t.steps.filter(live), rest = t.steps.filter(s => !live(s)); return `
+      <div class="item"><div class="row">${pill(TASK_STATE[t.state] || [t.state, ''])}<b style="flex:1;min-width:0">${esc(t.title)}</b><button data-open-task="${esc(t.id)}">タスクを開く</button></div>
+        ${liveSteps.map(stepLine).join('')}${rest.length ? `<details><summary><small>ほかのステップ（${rest.length}件）</small></summary>${rest.map(stepLine).join('')}</details>` : ''}${t.steps.length ? '' : '<small>ステップはまだありません。</small>'}</div>`; }).join('') || '<div class="empty">AIの処理はまだありません。</div>'}`;
+}
+function projectSettings(p) {
+  return `<div class="envcard" style="max-width:760px;margin-top:12px">
+    <div class="row"><input type="text" data-p="name" maxlength="60" value="${esc(p.name)}" style="flex:1;min-width:0;font-weight:600" aria-label="名前">
+      <button class="primary" data-project-save>保存</button><button data-project-delete>${deletingProject === p.id ? '候補ごと削除する' : '削除'}</button></div>
+    <label>進め方の種類<select data-p="kind">${(projectData.kinds || []).map(k => `<option value="${esc(k.id)}" ${k.id === p.kind ? 'selected' : ''}>${esc(k.label)}：${esc(k.description)}</option>`).join('')}</select></label>
+    <label>リポジトリの場所<input type="text" data-p="repo" value="${esc(p.repo)}" placeholder="例：D:\\workspace\\kanbo（WSL の環境なら /home/you/src/kanbo）"></label>
+    <label>実行環境<select data-p="environment_id"><option value="">ルールと既定に任せる</option>${projectData.environments.map(e => `<option value="${esc(e.id)}" ${e.id === p.environment_id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select></label>
+    <label>説明<textarea data-p="description" maxlength="2000" style="min-height:60px" placeholder="何のプロジェクトか。秘書が依頼を読むときの手がかりになります">${esc(p.description)}</textarea></label>
+  </div>`;
+}
+function projectCandidates(p) {
+  const live = p.candidates.filter(c => c.state === 'open' || c.state === 'started'), rest = p.candidates.filter(c => !live.includes(c));
+  return `<h3>候補（${live.length}件）</h3>
+    <small class="body">候補はタスクではなく、期限もリマインドもありません。「実装する」を押すか、指示欄で頼むと、タスクになります。</small>
+    ${live.map((c, i) => candidateCard(c, i, live.length)).join('') || '<div class="empty">候補はまだありません。</div>'}
+    <form data-cand-add class="row"><input type="text" maxlength="120" placeholder="候補を足す（タイトル）" style="flex:1;width:auto" aria-label="候補のタイトル"><button type="submit">追加</button></form>
+    ${rest.length ? `<details><summary>済み・見送り（${rest.length}件）</summary>${rest.map((c, i) => candidateCard(c, i, rest.length)).join('')}</details>` : ''}`;
+}
 function renderProjects() {
-  $('#projectList').innerHTML = projectData.projects.map(p => {
-    const live = p.candidates.filter(c => c.state === 'open' || c.state === 'started'), rest = p.candidates.filter(c => !live.includes(c));
-    return `
-    <div class="item envcard" data-project="${esc(p.id)}" style="margin-bottom:14px">
-      <div class="row"><input type="text" data-p="name" maxlength="60" value="${esc(p.name)}" style="flex:1;min-width:0;font-weight:600" aria-label="名前">
-        <button data-project-save>保存</button><button data-project-delete>${deletingProject === p.id ? '候補ごと削除する' : '削除'}</button></div>
-      <label>リポジトリの場所<input type="text" data-p="repo" value="${esc(p.repo)}" placeholder="例：D:\\workspace\\kanbo（WSL の環境なら /home/you/src/kanbo）"></label>
-      <label>実行環境<select data-p="environment_id"><option value="">ルールと既定に任せる</option>${projectData.environments.map(e => `<option value="${esc(e.id)}" ${e.id === p.environment_id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select></label>
-      <label>説明<textarea data-p="description" maxlength="2000" style="min-height:44px" placeholder="何のプロジェクトか。秘書が依頼を読むときの手がかりになります">${esc(p.description)}</textarea></label>
-      <h3>候補（${live.length}件）</h3>
-      ${live.map((c, i) => candidateCard(c, i, live.length)).join('') || '<div class="empty">候補はまだありません。</div>'}
-      <form data-cand-add class="row"><input type="text" maxlength="120" placeholder="候補を足す（タイトル）" style="flex:1;width:auto" aria-label="候補のタイトル"><button type="submit">追加</button></form>
-      ${rest.length ? `<details><summary>済み・見送り（${rest.length}件）</summary>${rest.map((c, i) => candidateCard(c, i, rest.length)).join('')}</details>` : ''}
-      ${instructBlock(p)}
-      ${chatBlock(p)}
+  $('#projectForm').hidden = curProject !== 'new';
+  $('#projectKind').innerHTML = (projectData.kinds || []).map(k => `<option value="${esc(k.id)}">${esc(k.label)}：${esc(k.description)}</option>`).join('');
+  const p = projectData.projects.find(p => p.id === curProject);
+  if (!p) { $('#projectList').innerHTML = curProject === 'new' ? '' : '<div class="empty pscreen">プロジェクトはまだありません。左の「＋」から追加します。</div>'; return; }
+  const kind = kindOf(p), a = actOf(p.id);
+  const tab = kind.tabs.includes(projTab[p.id]) ? projTab[p.id] : kind.tabs[0];
+  const body = tab === 'overview' ? `<div class="panels">${[...kind.panels.filter(n => PANELS[n]).map(n => PANELS[n](p, a)), memoryPanel()].join('')}</div>`
+    : tab === 'board' ? projectBoard(a) : tab === 'processing' ? projectProcessing(a) : tab === 'candidates' ? projectCandidates(p) : projectSettings(p);
+  $('#projectList').innerHTML = `
+    <div class="pscreen" data-project="${esc(p.id)}">
+      <div class="phead"><h1>${esc(p.name)}</h1><span class="pill">進め方：${esc(kind.label)}</span>${p.repo ? `<span class="pill">${esc(p.repo)}</span>` : ''}</div>
+      ${p.description ? `<small class="body">${esc(p.description)}</small>` : ''}
+      <div class="tabs" style="padding-left:0;padding-right:0;margin-top:8px">${kind.tabs.map(t => `<button data-ptab="${t}" class="${t === tab ? 'on' : ''}">${PTAB[t]}${t === 'candidates' ? `（${p.candidates.filter(c => c.state === 'open').length}）` : t === 'processing' && a.counts && (a.counts.running || a.counts.queued) ? `（${(a.counts.running || 0) + (a.counts.queued || 0)}）` : ''}</button>`).join('')}</div>
+      ${body}
+      <div class="dock"><div>${instructBlock(p)}</div><div>${chatBlock(p)}</div></div>
     </div>`;
-  }).join('') || '<div class="empty">プロジェクトはまだありません。</div>';
 }
 function addInstructPics(projectId, files) {
   const s = instrOf(projectId);
@@ -775,7 +943,7 @@ $('#projectForm').addEventListener('submit', e => {
   const name = $('#projectName').value.trim();
   if (!name) return;
   showError(null);
-  api('POST', '/api/projects', { name }).then(() => { $('#projectName').value = ''; return loadProjects(); }).catch(showError);
+  api('POST', '/api/projects', { name, kind: $('#projectKind').value }).then(r => { $('#projectName').value = ''; curProject = r.project.id; showView('project', r.project.id); }).catch(showError);
 });
 $('#projectList').addEventListener('submit', e => {
   const ins = e.target.closest('[data-instruct-form]');
@@ -816,6 +984,9 @@ $('#projectList').addEventListener('click', e => {
     return;
   }
   const id = project.dataset.project, url = '/api/projects/' + encodeURIComponent(id);
+  const ptab = has('[data-ptab]');
+  if (ptab) { projTab[project.dataset.project] = ptab.dataset.ptab; return renderProjects(); }
+  if (has('[data-goto-set]')) return showView('settings', has('[data-goto-set]').dataset.gotoSet);
   if (has('[data-chat-open]')) { chatOf(id).open = true; renderProjects(); return loadChat(id); }
   if (has('[data-chat-close]')) { chatOf(id).open = false; return renderProjects(); }
   if (has('[data-chat-clear]')) {
@@ -1001,14 +1172,16 @@ document.addEventListener('change', e => {
 
 
 async function refresh() {
-  if (view === 'envs') return;   // loaded on demand: see loadEnvs
-  if (view === 'memory') return loadMemoryUnlessEditing();
-  if (view === 'projects') return loadProjectsUnlessEditing();
+  if (view !== 'project') loadProjects().catch(showError);   // the rail: projects, their order and badges
+  if (view !== 'tasks') api('GET', '/api/state').then(st => { state = st; renderRail(); }).catch(() => {});
+  if (view === 'settings') return setTab === 'memory' ? loadMemoryUnlessEditing() : undefined;   // the rest is loaded on demand
+  if (view === 'project') return loadProjectsUnlessEditing();
   if (view === 'graph') return loadGraph();
   const q = query;
   const [st, found] = await Promise.all([api('GET', '/api/state'), q ? api('GET', '/api/search?q=' + encodeURIComponent(q)) : { hits: [] }]);
   if (q !== query) return;   // the search text changed while waiting; a newer refresh is on its way
   state = st; hits = found.hits;
+  renderRail();
   renderLists();
   if (!selected) return;
   let d;
@@ -1051,19 +1224,9 @@ document.addEventListener('click', e => {
   }
 });
 
-$('#viewTasks').addEventListener('click', () => showView('tasks'));
-$('#viewGraph').addEventListener('click', () => showView('graph'));
-$('#viewEnvs').addEventListener('click', () => showView('envs'));
-$('#viewMemory').addEventListener('click', () => showView('memory'));
-$('#viewProjects').addEventListener('click', () => showView('projects'));
 $('#graphCategory').addEventListener('change', e => { graphFilter.category = e.target.value; renderGraph(); });
 $('#graphAll').addEventListener('change', e => { graphFilter.all = e.target.checked; refresh().catch(showError); });
 
-$('#settingsBtn').addEventListener('click', () => {
-  const panel = $('#settings');
-  panel.hidden = !panel.hidden;
-  $('#settingsBtn').setAttribute('aria-expanded', String(!panel.hidden));
-});
 $('#recheck').addEventListener('click', () => act(loadMeta));
 $('#setNotify').addEventListener('change', e => act(async () => { await api('PUT', '/api/settings', { notifications: e.target.checked ? 'on' : 'off' }); await loadMeta(); }));
 $('#testNotify').addEventListener('click', () => act(() => api('POST', '/api/notifications/test', {})));
