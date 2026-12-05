@@ -743,8 +743,36 @@ async function loadProjects() {
   if (view === 'project' && curProject !== 'new') {
     try { projAct[curProject] = (await api('GET', '/api/projects/' + encodeURIComponent(curProject) + '/activity')).activity; } catch (err) { showError(err); }
   }
+  await loadInlineTasks();
   renderRail();
   if (view === 'project') renderProjects();
+}
+// Tasks of candidates that wait for the human are answered in the project screen itself: their detail is kept here.
+const inlineTask = {}, inlineDraft = {};
+async function loadInlineTasks() {
+  const ids = projectData.projects.flatMap(p => p.candidates).filter(c => c.task_id && NEEDS_ME.includes(c.task_state)).map(c => c.task_id);
+  for (const k of Object.keys(inlineTask)) if (!ids.includes(k)) delete inlineTask[k];
+  await Promise.all(ids.map(async id => { try { inlineTask[id] = await api('GET', '/api/tasks/' + encodeURIComponent(id)); } catch { delete inlineTask[id]; } }));
+}
+function inlineBlock(c) {
+  const d = c.task_id && NEEDS_ME.includes(c.task_state) ? inlineTask[c.task_id] : null;
+  if (!d) return '';
+  const t = d.task, dr = inlineDraft[t.id] || (inlineDraft[t.id] = { answer: '', draft: null });
+  let h = '';
+  if (t.state === 'waiting_human') {
+    h = `<div class="notice warn ask"><b style="white-space:pre-wrap">${esc(t.question)}</b>
+      <div class="row" style="margin-top:8px">${(t.question_options || []).map(o => `<button data-pc-quick="${esc(o)}">${esc(o)}</button>`).join('')}</div></div>
+      <div class="row"><textarea data-pc-answer maxlength="8000" style="min-height:44px;flex:1;width:auto" placeholder="ほかの答えを書く（Ctrl+Enter で送信）" aria-label="秘書への回答">${esc(dr.answer)}</textarea><button class="primary" data-pc-send>回答する</button></div>`;
+  } else if (t.state === 'awaiting_approval') {
+    h = (t.summary ? `<div class="notice say" style="white-space:pre-wrap">${esc(t.summary)}</div>` : '') +
+      (t.draft ? `<h3>返信案</h3><textarea data-pc-draft style="min-height:140px">${esc(dr.draft == null ? t.draft : dr.draft)}</textarea>` : '') +
+      `<div class="row" style="margin-top:8px"><button data-pc-approve data-keep>確認して、やることに残す</button><button class="primary" data-pc-approve>${t.draft ? '返信案を承認して完了' : '確認して完了'}</button>${t.draft ? '<small>承認しても送信はされません。</small>' : ''}</div>`;
+  } else if (t.state === 'todo') {
+    h = (t.summary ? `<div class="notice say" style="white-space:pre-wrap">${esc(t.summary)}</div>` : '') + `<div class="row"><button class="primary" data-pc-complete>完了にする</button><small>あなたの作業待ちです。</small></div>`;
+  } else if (t.state === 'failed') {
+    h = `<div class="notice bad">実行に失敗しました：${esc(t.last_error)}</div><div class="row"><button data-pc-retry>もう一度実行する</button></div>`;
+  }
+  return `<div data-pc="${esc(t.id)}" style="margin-top:8px">${h}</div>`;
 }
 function candidateCard(c, i, n) {
   if (editingCand === c.id) return `
@@ -765,6 +793,7 @@ function candidateCard(c, i, n) {
         ${c.state === 'started' ? '' : '<button data-cand-delete>削除</button>'}
       </div>
       ${c.body ? `<small class="body" style="white-space:pre-wrap">${esc(c.body)}</small>` : ''}
+      ${inlineBlock(c)}
     </div>`;
 }
 // The chat of each project: kept on the server; here only what is shown and the unsent text.
@@ -805,12 +834,16 @@ async function sendChat(id, text) {
 $('#projectList').addEventListener('input', e => {
   const it = e.target.closest('[data-instruct-text]');
   if (it) { instrOf(it.closest('[data-project]').dataset.project).draft = it.value; return; }
+  const pa = e.target.closest('[data-pc-answer]'), pd = e.target.closest('[data-pc-draft]');
+  if (pa || pd) { const tid = e.target.closest('[data-pc]').dataset.pc, dr = inlineDraft[tid] || (inlineDraft[tid] = { answer: '', draft: null }); if (pa) dr.answer = pa.value; else dr.draft = pd.value; return; }
   const t = e.target.closest('[data-chat-text]');
   if (t) chatOf(t.closest('[data-project]').dataset.project).draft = t.value;
 });
 $('#projectList').addEventListener('keydown', e => {
   const ik = e.target.closest('[data-instruct-text]');
   if (ik && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ik.form.requestSubmit(); return; }
+  const pk = e.target.closest('[data-pc-answer]');
+  if (pk && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); pk.closest('[data-pc]').querySelector('[data-pc-send]').click(); return; }
   const t = e.target.closest('[data-chat-text]');
   if (t && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); t.form.requestSubmit(); }
 });
@@ -996,6 +1029,19 @@ $('#projectList').addEventListener('click', e => {
   if (unpic) { instrOf(project.dataset.project).pics.splice(+unpic.dataset.instructUnpic, 1); renderProjects(); return; }
   if (!has('[data-project-delete]') && deletingProject) deletingProject = null;
   if (cand) {
+    const pc = has('[data-pc]');
+    if (pc) {
+      const tid = pc.dataset.pc, base = '/api/tasks/' + encodeURIComponent(tid), dr = inlineDraft[tid] || (inlineDraft[tid] = { answer: '', draft: null });
+      const reply = text => { dr.answer = ''; return run(api('POST', base + '/reply', { text })); };
+      const q = has('[data-pc-quick]');
+      if (q) return reply(q.dataset.pcQuick);
+      if (has('[data-pc-send]')) { const text = dr.answer.trim(); if (!text) { pc.querySelector('[data-pc-answer]').focus(); return; } return reply(text); }
+      if (has('[data-pc-retry]')) return reply('');
+      if (has('[data-pc-complete]')) return run(api('POST', base + '/complete', {}));
+      const ap = has('[data-pc-approve]');
+      if (ap) { const ta = pc.querySelector('[data-pc-draft]'); return run(api('POST', base + '/approve', { draft: ta ? ta.value : '', keep_open: 'keep' in ap.dataset }).then(() => { delete inlineDraft[tid]; })); }
+      return;
+    }
     const id = cand.dataset.cand, url = '/api/candidates/' + encodeURIComponent(id), c = projectData.projects.flatMap(p => p.candidates).find(c => c.id === id);
     if (!c) return;
     if (has('[data-cand-start]')) return run(api('POST', url + '/start', {}));
