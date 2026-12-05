@@ -264,6 +264,23 @@ CREATE TABLE IF NOT EXISTS notifications (
   task_id TEXT NOT NULL,
   at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS artifacts (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  task_id TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS artifacts_project ON artifacts(project_id, updated_at);
+CREATE INDEX IF NOT EXISTS artifacts_task ON artifacts(task_id);
+CREATE TABLE IF NOT EXISTS artifact_files (
+  artifact_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (artifact_id, path)
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(kind UNINDEXED, ref UNINDEXED, text);
 `
 
@@ -445,6 +462,8 @@ type TaskDetail struct {
 	Traces   []Trace   `json:"traces"`
 	// Memories are what the secretary noted for later while working on this task.
 	Memories []Memory `json:"memories"`
+	// Artifacts are the pages registered for the human to look at while working on this task.
+	Artifacts []Artifact `json:"artifacts"`
 }
 
 type Store struct{ db *sql.DB }
@@ -994,6 +1013,9 @@ func (s *Store) GetTaskDetail(ctx context.Context, id string) (TaskDetail, error
 			return err
 		}
 		if d.Memories, err = taskMemories(ctx, tx, id); err != nil {
+			return err
+		}
+		if d.Artifacts, err = taskArtifacts(ctx, tx, id); err != nil {
 			return err
 		}
 

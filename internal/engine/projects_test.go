@@ -104,3 +104,25 @@ func TestProjectEnvironment(t *testing.T) {
 		t.Errorf("step: env %q (%s)", st.EnvID, st.EnvNote)
 	}
 }
+
+// A step working in a project's repository is told how to hand a page to Kanbo, with the project and the
+// task filled in; where the command could not reach Kanbo, or there is no project, it is told nothing.
+func TestArtifactsIn(t *testing.T) {
+	h, p := projectHarness(t, m{})
+	ctx := context.Background()
+	h.eng.BaseURL = "http://127.0.0.1:8787"
+	local := store.Environment{Kind: store.EnvLocal, AllowShell: true}
+	in, _ := h.eng.artifactsIn(ctx, runTarget{env: local, root: `D:\workspace\kanbo`}, "task_1").(map[string]any)
+	if in == nil || in["program"] == "" || strings.Join(in["arguments"].([]string), " ") != "artifact add -url http://127.0.0.1:8787 -project "+p.ID+" -task task_1" {
+		t.Fatalf("not told how to register: %v", in)
+	}
+	for name, target := range map[string]runTarget{
+		"no commands":   {env: store.Environment{Kind: store.EnvLocal}, root: `D:\workspace\kanbo`},
+		"in WSL":        {env: local, h: host{distro: "Ubuntu"}, root: `D:\workspace\kanbo`},
+		"other project": {env: local, root: `D:\workspace\other`},
+	} {
+		if got := h.eng.artifactsIn(ctx, target, "task_1"); got != nil {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}

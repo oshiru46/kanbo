@@ -29,6 +29,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "browse" {
 		os.Exit(browse.Main(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
+	// `kanbo artifact` hands a page to the Kanbo that is running; it is a client, not the server.
+	if len(os.Args) > 1 && os.Args[1] == "artifact" {
+		os.Exit(artifactMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 
 	port := flag.String("port", "8787", "port to listen on (loopback only)")
 	dbPath := flag.String("db", filepath.Join("data", "kanbo.db"), "SQLite database file")
