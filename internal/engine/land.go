@@ -408,12 +408,17 @@ func (e *Engine) landFinished(ctx context.Context, taskID string, steps []store.
 		seen[st.Branch+"\n"+st.LandNote] = true
 		line := "作業用ブランチ " + st.Branch + "：" + st.LandNote
 		if st.Landed == "" {
-			line += "。変更はブランチに残っています。ユーザーは Kanbo の画面で「マージ」か「捨てる」を選べます"
+			line += openBranchHint
 		}
 		lines = append(lines, line)
 	}
 	return strings.Join(lines, "\n"), nil
 }
+
+// openBranchHint ends the note of a work branch that is still waiting. It says where the buttons are (the
+// list's "マージ待ちの変更" and the task's own screen) and not that they are always there: once the
+// branch is settled they go.
+const openBranchHint = "。変更はブランチに残っています。タスクの画面と一覧の「マージ待ちの変更」に、マージするか捨てるかのボタンが出ます（すでに処理済みなら出ません。その理由は各ステップの「変更」の欄にあります）"
 
 // checkFailed starts the note of a work branch that failed its check before merging.
 const checkFailed = "マージ前の検査に失敗したため、マージしていません"

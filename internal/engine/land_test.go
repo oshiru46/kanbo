@@ -371,3 +371,24 @@ func TestTakingInAroundUncommittedChanges(t *testing.T) {
 		t.Errorf("the repository must be as it was")
 	}
 }
+
+// The note that tells the human to use the buttons is given only for a branch the screen lists, and it
+// says where the buttons are; a settled branch gets no such note.
+func TestOpenBranchHintMatchesList(t *testing.T) {
+	ctx := context.Background()
+	h, _, run := landing(t, store.Environment{ManualMerge: true}, false, nil)
+	if len(openBranches(t, h)) != 1 {
+		t.Fatal("the branch must be listed")
+	}
+	text, err := h.eng.landFinished(ctx, run.TaskID, h.steps())
+	if err != nil || !strings.Contains(text, "マージ待ちの変更") {
+		t.Fatalf("open branch: %q, %v", text, err)
+	}
+	if err := h.eng.Discard(ctx, run.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	text, err = h.eng.landFinished(ctx, run.TaskID, h.steps())
+	if err != nil || strings.Contains(text, "マージ待ちの変更") || len(openBranches(t, h)) != 0 {
+		t.Errorf("settled branch: %q, %v", text, err)
+	}
+}
