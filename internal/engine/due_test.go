@@ -220,7 +220,7 @@ func TestQuestionKeepsDateAndOffersAnswers(t *testing.T) {
 	in := func(days int) string { return h.clock.AddDate(0, 0, days).Format(time.DateOnly) }
 	ask := workDates(in(30), "", "済んでいない場合の寄付の締め切り", true)
 	ask["question"] = "今年分の寄付はもう済んでいますか。"
-	ask["question_options"] = []string{" 済んでいる ", "まだ", "", "一部だけ", "分からない", "五つ目は捨てられる"}
+	ask["question_options"] = []string{" 済んでいる ", "まだ", "", "一部だけ", "分からない", "五つ目", "六つ目", "七つ目は捨てられる"}
 	answered := workDates(in(40), "", "ワンストップ特例の申請期限", true)
 	answered["question_options"] = []string{"質問がないので無視される"}
 	h.llm.replies = append(h.llm.replies, ask, answered)
@@ -231,7 +231,7 @@ func TestQuestionKeepsDateAndOffersAnswers(t *testing.T) {
 	if task.State != store.TaskWaitingHuman || task.Question != "今年分の寄付はもう済んでいますか。" || task.Due != in(23) || !task.DueTentative {
 		t.Fatalf("waiting task: %+v", task)
 	}
-	if got := strings.Join(task.QuestionOptions, "|"); got != "済んでいる|まだ|一部だけ|分からない" {
+	if got := strings.Join(task.QuestionOptions, "|"); got != "済んでいる|まだ|一部だけ|分からない|五つ目|六つ目" {
 		t.Fatalf("options: %q", got)
 	}
 

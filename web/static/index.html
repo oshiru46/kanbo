@@ -448,6 +448,22 @@ function renderReviewActions(t) {
   return `<div class="row" style="margin-top:8px"><button class="primary" data-approve>返信案を承認して完了</button>${note}<small>承認しても送信はされません。</small></div>`;
 }
 
+// What the human can do with a to-do, by the kind the secretary named (store.Action*): one table, used by the
+// task screen and the project screen alike. A to-do without a kind (an older one, or one kept open only for its
+// date) shows as before. The secretary's own buttons, when it gave any, take the main place and send their text
+// as an instruction; finishing the task is always there.
+const TODO_ACTIONS = {
+  retry: { main: ['やり直す', 'やり直してください。'], done: '完了にする', note: '準備ができたら、秘書にやり直させます。' },
+  do: { done: '済んだ（完了にする）', note: 'あなたの作業待ちです。' },
+  '': { done: '完了にする', note: 'あなたの作業待ちです。' },
+};
+function todoActions(t, pc) {
+  const a = TODO_ACTIONS[t.action_kind] || TODO_ACTIONS[''], own = t.action_buttons || [];
+  const sends = own.length ? own.map(b => [b, b]) : a.main ? [a.main] : [];
+  const quick = pc ? 'data-pc-quick' : 'data-quick', complete = pc ? 'data-pc-complete' : 'data-complete';
+  return `<div class="row">${sends.map(([label, text], i) => `<button ${i === 0 ? 'class="primary" ' : ''}${quick}="${esc(text)}">${esc(label)}</button>`).join('')}<button ${sends.length ? '' : 'class="primary" '}${complete}>${esc(a.done)}</button><small>${a.note}</small></div>`;
+}
+
 // The detail pane shows, in order: what the secretary says (one short answer or one question), what the human
 // can do about it, and then everything else folded away — the research behind the answer, the original
 // messages, the conversation, the decision traces. The folded parts are for when the human wants to check.
@@ -478,7 +494,7 @@ function renderDetail(d) {
     h += `<h3>返信案</h3><textarea id="draft" style="min-height:180px">${esc(t.draft)}</textarea>`;
     h += renderReviewActions(t);
   }
-  if (t.state === 'todo') h += `<div class="row"><button class="primary" data-complete>完了にする</button><small>あなたの作業待ちです。</small></div>`;
+  if (t.state === 'todo') h += todoActions(t, false);
 
   // ---- everything else, folded ----
   h += `<div class="folds">`;
@@ -907,7 +923,7 @@ function inlineBlockOf(tid) {
       (t.draft ? `<h3>返信案</h3><textarea data-pc-draft style="min-height:140px">${esc(dr.draft == null ? t.draft : dr.draft)}</textarea>
       <div class="row" style="margin-top:8px"><button class="primary" data-pc-approve>返信案を承認して完了</button><small>承認しても送信はされません。</small></div>` : '');
   } else if (t.state === 'todo') {
-    h = (t.summary ? `<div class="notice say" style="white-space:pre-wrap">${esc(t.summary)}</div>` : '') + `<div class="row"><button class="primary" data-pc-complete>完了にする</button><small>あなたの作業待ちです。</small></div>`;
+    h = (t.summary ? `<div class="notice say" style="white-space:pre-wrap">${esc(t.summary)}</div>` : '') + todoActions(t, true);
   } else if (t.state === 'failed') {
     h = `<div class="notice bad">実行に失敗しました：${esc(t.last_error)}</div><div class="row"><button data-pc-retry>もう一度実行する</button></div>`;
   }

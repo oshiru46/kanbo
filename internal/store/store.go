@@ -331,6 +331,8 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"steps", "resumes", "INTEGER NOT NULL DEFAULT 0"},
 	{"steps", "checked_head", "TEXT NOT NULL DEFAULT ''"},
 	{"projects", "kind", "TEXT NOT NULL DEFAULT 'other'"},
+	{"tasks", "action_kind", "TEXT NOT NULL DEFAULT ''"},
+	{"tasks", "action_buttons", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func migrate(db *sql.DB) error {
@@ -415,10 +417,29 @@ type Task struct {
 	Category string `json:"category"`
 	PlanRev  int    `json:"plan_rev"`
 	// UserAction: the secretary judged that something is left for the human to do after confirming the result.
-	UserAction bool  `json:"user_action"`
-	CreatedAt  int64 `json:"created_at"`
-	UpdatedAt  int64 `json:"updated_at"`
+	UserAction bool `json:"user_action"`
+	// ActionKind is what the human is asked to do (one of the Action* kinds; empty = not said, shown as before).
+	// ActionButtons are the secretary's own buttons, for when the kind's buttons do not say it; pressing one
+	// sends its text to the secretary as an instruction.
+	ActionKind    string   `json:"action_kind"`
+	ActionButtons []string `json:"action_buttons"`
+	CreatedAt     int64    `json:"created_at"`
+	UpdatedAt     int64    `json:"updated_at"`
 }
+
+// What the human is asked to do once the secretary's work is over (Task.ActionKind). The screen decides the
+// buttons for each kind in one table, so that they do not depend on how the secretary words things.
+const (
+	// ActionRetry: the secretary's work did not get through (a failed commit, say); the human sets things
+	// right and has it done again.
+	ActionRetry = "retry"
+	// ActionDo: work of the human's own remains (pay, send, book); they finish the task once it is done.
+	ActionDo = "do"
+	// ActionChoose: the human picks one of several ways. Always asked as a question with options.
+	ActionChoose = "choose"
+	// ActionAck: the human only needs to read the result; the task is done.
+	ActionAck = "ack"
+)
 
 type Message struct {
 	Who  string `json:"who"`
@@ -706,16 +727,19 @@ func listEvents(ctx context.Context, q querier, limit int) ([]Event, error) {
 
 // ---- tasks ----
 
-const taskCols = `id,title,state,needs_reply,research,draft,question,last_error,created_at,updated_at,agent,due,due_tentative,due_reason,deadline,user_action,question_options,summary,category,plan_rev`
+const taskCols = `id,title,state,needs_reply,research,draft,question,last_error,created_at,updated_at,agent,due,due_tentative,due_reason,deadline,user_action,question_options,summary,category,plan_rev,action_kind,action_buttons`
 
 func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
-	var options string
+	var options, buttons string
 	err := row.Scan(&t.ID, &t.Title, &t.State, &t.NeedsReply, &t.Research, &t.Draft, &t.Question, &t.LastError, &t.CreatedAt, &t.UpdatedAt, &t.Agent,
-		&t.Due, &t.DueTentative, &t.DueReason, &t.Deadline, &t.UserAction, &options, &t.Summary, &t.Category, &t.PlanRev)
-	t.QuestionOptions = []string{}
+		&t.Due, &t.DueTentative, &t.DueReason, &t.Deadline, &t.UserAction, &options, &t.Summary, &t.Category, &t.PlanRev, &t.ActionKind, &buttons)
+	t.QuestionOptions, t.ActionButtons = []string{}, []string{}
 	if options != "" {
 		json.Unmarshal([]byte(options), &t.QuestionOptions)
+	}
+	if buttons != "" {
+		json.Unmarshal([]byte(buttons), &t.ActionButtons)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
@@ -775,12 +799,15 @@ type WorkResult struct {
 	Deadline   string
 	DueReason  string
 	UserAction bool
+	// ActionKind (one of the Action* kinds, or empty) and the secretary's own buttons: see Task.
+	ActionKind    string
+	ActionButtons []string
 }
 
 // SaveWorkResult stores the secretary's output and hands the task to the human:
 // waiting_human when there is a question, awaiting_approval when there is a reply draft to accept.
 // With neither there is nothing for the human to decide: the task is done (a later instruction reopens it),
-// or a to-do when the secretary says work of the human's own remains.
+// or a to-do when the secretary says work of the human's own remains or the work has to be done again.
 // basedOn lists the source events the work read. If the task's sources changed in the meantime
 // (a message was added or split off), the result is kept as a previous result and the work is queued again.
 // A non-empty Title replaces the task's title, so it follows the task as messages are added.
@@ -827,7 +854,7 @@ func (s *Store) SaveWorkResult(ctx context.Context, id string, r WorkResult, bas
 			to, question = TaskTriaged, ""
 		} else if question != "" {
 			to = TaskWaitingHuman
-		} else if draft == "" && (r.UserAction || due != "") {
+		} else if draft == "" && (r.UserAction || r.ActionKind == ActionRetry || r.ActionKind == ActionDo || due != "") {
 			to = TaskTodo
 		} else if draft == "" {
 			to = TaskDone
@@ -842,6 +869,15 @@ func (s *Store) SaveWorkResult(ctx context.Context, id string, r WorkResult, bas
 			options = string(b)
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET summary=?, research=?, draft=?, question=?, question_options=?, last_error='' WHERE id=?`, r.Summary, research, draft, question, options, id); err != nil {
+			return err
+		}
+		// The secretary's own buttons stand beside a to-do's; a question has its options instead.
+		buttons := ""
+		if to == TaskTodo && len(r.ActionButtons) > 0 {
+			b, _ := json.Marshal(r.ActionButtons)
+			buttons = string(b)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET action_kind=?, action_buttons=? WHERE id=?`, r.ActionKind, buttons, id); err != nil {
 			return err
 		}
 		if err := indexTask(ctx, tx, id); err != nil {

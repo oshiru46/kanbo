@@ -188,8 +188,43 @@ func TestFailedPartsSkipDependents(t *testing.T) {
 	if got := strings.Join(states, " "); got != "failed skipped done failed" {
 		t.Fatalf("states given to the final step: %s", got)
 	}
-	if task := h.onlyTask(); task.State != store.TaskDone || task.Research != "分かった範囲のまとめ" {
+	// With parts failed the task waits for the human to have it done again, whatever the secretary said.
+	if task := h.onlyTask(); task.State != store.TaskTodo || task.ActionKind != store.ActionRetry || !task.UserAction || task.Research != "分かった範囲のまとめ" {
 		t.Fatalf("task: %+v", task)
+	}
+}
+
+// The kind of answer the secretary names decides where the task goes and which buttons the screen shows;
+// its own buttons are trimmed, deduplicated and capped, and kept only beside a to-do.
+func TestActionKind(t *testing.T) {
+	answer := func(kind string, userAction bool, buttons ...string) m {
+		out := workOut("調べた", "", "")
+		out["action_kind"], out["user_action"], out["action_buttons"] = kind, userAction, buttons
+		return out
+	}
+	for _, c := range []struct {
+		name    string
+		out     m
+		state   string
+		kind    string
+		buttons string
+	}{
+		{"ack wins over user_action", answer("ack", true, "押さなくてよい"), store.TaskDone, store.ActionAck, ""},
+		{"do makes a to-do", answer("do", false), store.TaskTodo, store.ActionDo, ""},
+		{"retry with own buttons", answer("retry", false, " 1Password を解除した。やり直して ", "", "1Password を解除した。やり直して", "別の方法で", "三つ目", "四つ目は捨てられる"),
+			store.TaskTodo, store.ActionRetry, "1Password を解除した。やり直して|別の方法で|三つ目"},
+		{"unknown kind is not said", answer("whatever", true), store.TaskTodo, "", ""},
+		{"no kind, as before", answer("", false), store.TaskDone, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, triageTask("用件"), c.out)
+			h.add("お願いします")
+			h.drain()
+			task := h.onlyTask()
+			if task.State != c.state || task.ActionKind != c.kind || strings.Join(task.ActionButtons, "|") != c.buttons {
+				t.Fatalf("task: state %s kind %q buttons %q", task.State, task.ActionKind, task.ActionButtons)
+			}
+		})
 	}
 }
 

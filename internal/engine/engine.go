@@ -39,7 +39,7 @@ const (
 	maxPastText  = 800
 )
 
-const workSchema = `{"type":"object","properties":{"category":{"type":"string","enum":["coding","research","writing","admin","schedule","other"]},"plan":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"},"title":{"type":"string"},"category":{"type":"string","enum":["coding","research","writing","admin","schedule","other"]},"instructions":{"type":"string"},"resource":{"type":"string"},"repo":{"type":"string"},"environment":{"type":"string"},"environment_action":{"type":"string","enum":["","check","run","configure"]},"environment_settings":` + settingsSchema + `,"depends_on":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"},"need":{"type":"string","enum":["success","finished"]}},"required":["key","need"],"additionalProperties":false}}},"required":["key","title","category","instructions","resource","repo","environment","environment_action","environment_settings","depends_on"],"additionalProperties":false}},"due_date":{"type":"string"},"deadline":{"type":"string"},"due_reason":{"type":"string"},"user_action":{"type":"boolean"},"repo":{"type":"string"},"environment":{"type":"string"},"environment_action":{"type":"string","enum":["","check","run","configure"]},"environment_settings":` + settingsSchema + `,"project":{"type":"string"},"candidates_add":` + candidatesSchema + `,"candidate_start":{"type":"string"},"title":{"type":"string"},"summary":{"type":"string"},"research":{"type":"string"},"draft_reply":{"type":"string"},"question":{"type":"string"},"question_options":{"type":"array","items":{"type":"string"}},"remember":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"replaces":{"type":"string"}},"required":["text","replaces"],"additionalProperties":false}}},"required":["remember","category","plan","repo","environment","environment_action","environment_settings","project","candidates_add","candidate_start","title","summary","research","draft_reply","question","question_options","due_date","deadline","due_reason","user_action"],"additionalProperties":false}`
+const workSchema = `{"type":"object","properties":{"category":{"type":"string","enum":["coding","research","writing","admin","schedule","other"]},"plan":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"},"title":{"type":"string"},"category":{"type":"string","enum":["coding","research","writing","admin","schedule","other"]},"instructions":{"type":"string"},"resource":{"type":"string"},"repo":{"type":"string"},"environment":{"type":"string"},"environment_action":{"type":"string","enum":["","check","run","configure"]},"environment_settings":` + settingsSchema + `,"depends_on":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"},"need":{"type":"string","enum":["success","finished"]}},"required":["key","need"],"additionalProperties":false}}},"required":["key","title","category","instructions","resource","repo","environment","environment_action","environment_settings","depends_on"],"additionalProperties":false}},"due_date":{"type":"string"},"deadline":{"type":"string"},"due_reason":{"type":"string"},"user_action":{"type":"boolean"},"action_kind":{"type":"string","enum":["","retry","do","choose","ack"]},"action_buttons":{"type":"array","items":{"type":"string"}},"repo":{"type":"string"},"environment":{"type":"string"},"environment_action":{"type":"string","enum":["","check","run","configure"]},"environment_settings":` + settingsSchema + `,"project":{"type":"string"},"candidates_add":` + candidatesSchema + `,"candidate_start":{"type":"string"},"title":{"type":"string"},"summary":{"type":"string"},"research":{"type":"string"},"draft_reply":{"type":"string"},"question":{"type":"string"},"question_options":{"type":"array","items":{"type":"string"}},"remember":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"replaces":{"type":"string"}},"required":["text","replaces"],"additionalProperties":false}}},"required":["remember","category","plan","repo","environment","environment_action","environment_settings","project","candidates_add","candidate_start","title","summary","research","draft_reply","question","question_options","due_date","deadline","due_reason","user_action","action_kind","action_buttons"],"additionalProperties":false}`
 
 type Engine struct {
 	Store *store.Store
@@ -361,8 +361,18 @@ const (
 	maxNewMemory = 3
 )
 
-// How many one-click answers a question may offer.
-const maxQuestionOptions = 4
+// How many one-click answers a question may offer, and how long each may be: room enough for picking one of
+// several proposals by name.
+const (
+	maxQuestionOptions = 6
+	maxOptionRunes     = 60
+)
+
+// How many buttons of its own the secretary may put beside a to-do, and how long each may be.
+const (
+	maxActionButtons = 3
+	maxButtonRunes   = 40
+)
 
 // How long before a hard deadline the task should be done, and the shortest notice worth giving.
 const (

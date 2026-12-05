@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,6 +55,8 @@ type workAnswer struct {
 	Deadline       string         `json:"deadline"`
 	DueReason      string         `json:"due_reason"`
 	UserAction     bool           `json:"user_action"`
+	ActionKind     string         `json:"action_kind"`
+	ActionButtons  []string       `json:"action_buttons"`
 	Title          string         `json:"title"`
 	Summary        string         `json:"summary"`
 	Research       string         `json:"research"`
@@ -337,6 +340,11 @@ func (e *Engine) step(ctx context.Context, stepID string) error {
 		if err != nil {
 			return err
 		}
+		// A part that failed (a commit refused, say) is something to set right and do again, whatever the
+		// secretary called it: the human must not be left with only a button that closes the task.
+		if partFailed(inputs) {
+			out.ActionKind = store.ActionRetry
+		}
 		basedOn, err := e.Store.RoundSources(ctx, st.TaskID)
 		if err != nil {
 			return err
@@ -514,6 +522,32 @@ func (e *Engine) answer(ctx context.Context, d store.TaskDetail, results []stepR
 	return out, e.call(ctx, "work", "", d.Task.ID, agent, workPrompt, workSchema, in, &out, canSearch)
 }
 
+// actionOf reads what the secretary says the human is asked to do: a known kind (anything else counts as
+// not said), and its own buttons, trimmed, without repeats, and capped.
+func actionOf(out workAnswer) (kind string, buttons []string) {
+	switch k := strings.TrimSpace(out.ActionKind); k {
+	case store.ActionRetry, store.ActionDo, store.ActionChoose, store.ActionAck:
+		kind = k
+	}
+	for _, b := range out.ActionButtons {
+		b = truncate(strings.TrimSpace(b), maxButtonRunes)
+		if b != "" && !slices.Contains(buttons, b) && len(buttons) < maxActionButtons {
+			buttons = append(buttons, b)
+		}
+	}
+	return kind, buttons
+}
+
+// partFailed reports whether a part of the plan failed or was not run because one it needed failed.
+func partFailed(results []stepResult) bool {
+	for _, r := range results {
+		if r.State == store.StepFailed || r.State == store.StepSkipped {
+			return true
+		}
+	}
+	return false
+}
+
 // memoryIn is a remembered fact as the model is shown it.
 type memoryIn struct {
 	ID      string `json:"id"`
@@ -542,8 +576,15 @@ func (e *Engine) saveAnswer(ctx context.Context, taskID, stepID string, out work
 		Draft: strings.TrimSpace(out.DraftReply), Question: strings.TrimSpace(out.Question), UserAction: out.UserAction}
 	for _, o := range out.Options {
 		if o = strings.TrimSpace(o); o != "" && len(res.Options) < maxQuestionOptions {
-			res.Options = append(res.Options, truncate(o, 30))
+			res.Options = append(res.Options, truncate(o, maxOptionRunes))
 		}
+	}
+	res.ActionKind, res.ActionButtons = actionOf(out)
+	switch res.ActionKind {
+	case store.ActionRetry, store.ActionDo:
+		res.UserAction = true
+	case store.ActionAck:
+		res.UserAction = false
 	}
 	// The model names dates; the margin before a hard deadline is arithmetic, so it is done here.
 	// Anything that is not a real date is dropped rather than stored.
