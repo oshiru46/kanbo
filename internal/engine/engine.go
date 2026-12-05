@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"kanbo/internal/llm"
@@ -70,6 +71,9 @@ type Engine struct {
 	BaseURL string
 
 	wake chan struct{}
+	// draining: no new job is started (those running go on), so that a restart waiting for idleness gets
+	// there. Without it, jobs that keep coming keep the restart (and with it the redeploy) waiting for ever.
+	draining atomic.Bool
 	// stops holds the steps being run by this process, by id, so that the human can stop one (see stop.go).
 	stops sync.Map
 }
@@ -131,8 +135,19 @@ func (e *Engine) worker(ctx context.Context) {
 	}
 }
 
+// Drain stops new jobs from being started; with false they are started again.
+func (e *Engine) Drain(on bool) {
+	e.draining.Store(on)
+	if !on {
+		e.Wake()
+	}
+}
+
 // ProcessOne claims and handles a single job. It reports whether a job was found.
 func (e *Engine) ProcessOne(ctx context.Context) (bool, error) {
+	if e.draining.Load() {
+		return false, nil
+	}
 	job, err := e.Store.ClaimJob(ctx, e.Now(), e.Lease)
 	if err != nil || job == nil {
 		return false, err

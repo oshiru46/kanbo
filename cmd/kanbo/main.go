@@ -232,12 +232,27 @@ func run(port, dbPath, triageAgent, workAgent, notice string) (restart bool, err
 	case <-restartAsked:
 		// Work that is running is not cut off: the request usually comes from inside a step.
 		slog.Info("restart requested; waiting until no job is running")
-		for idle := false; !idle && ctx.Err() == nil; {
+		// No new job is started meanwhile: with jobs coming one after the other there would be no moment
+		// without one, and the new build would never be put into service. The swap gives up after 60
+		// minutes; so does this, and Kanbo then goes on as it was.
+		eng.Drain(true)
+		deadline := time.Now().Add(55 * time.Minute)
+		idle := false
+		for !idle && ctx.Err() == nil && time.Now().Before(deadline) {
 			select {
 			case <-ctx.Done():
 			case <-time.After(time.Second):
 				n, err := st.RunningJobs(ctx)
 				idle = err == nil && n == 0
+			}
+		}
+		if !idle && ctx.Err() == nil {
+			slog.Warn("restart given up: jobs kept running")
+			eng.Drain(false)
+			select {
+			case err := <-serveErr:
+				return false, err
+			case <-ctx.Done():
 			}
 		}
 		restart = ctx.Err() == nil
