@@ -123,7 +123,7 @@ func TestEventToApprovedTask(t *testing.T) {
 		t.Fatalf("wrong models: %q %q", h.llm.calls[0].Model, h.llm.calls[1].Model)
 	}
 
-	if err := h.st.ApproveTask(ctx, task.ID, "木曜はいかがでしょうか。", false); err != nil {
+	if err := h.st.ApproveTask(ctx, task.ID, "木曜はいかがでしょうか。"); err != nil {
 		t.Fatal(err)
 	}
 	d, err := h.st.GetTaskDetail(ctx, task.ID)
@@ -136,7 +136,7 @@ func TestEventToApprovedTask(t *testing.T) {
 	if len(d.Traces) != 2 || d.Traces[0].Kind != "triage" || d.Traces[1].Kind != "work" {
 		t.Fatalf("want triage+work traces, got %+v", d.Traces)
 	}
-	if err := h.st.ApproveTask(ctx, task.ID, "x", false); !errors.Is(err, store.ErrBadState) {
+	if err := h.st.ApproveTask(ctx, task.ID, "x"); !errors.Is(err, store.ErrBadState) {
 		t.Fatalf("approving a done task must be rejected, got %v", err)
 	}
 }
@@ -166,7 +166,7 @@ func TestNoTaskThenHumanPromotes(t *testing.T) {
 	}
 	h.drain()
 	d, _ := h.st.GetTaskDetail(ctx, task.ID)
-	if d.Task.State != store.TaskAwaitingApproval {
+	if d.Task.State != store.TaskDone {
 		t.Fatalf("promoted task should have been worked: %+v", d.Task)
 	}
 	kinds := []string{}
@@ -190,7 +190,7 @@ func TestQuestionThenAnswerResumes(t *testing.T) {
 	if task.State != store.TaskWaitingHuman || task.Question == "" {
 		t.Fatalf("want waiting_human with a question: %+v", task)
 	}
-	if err := h.st.ApproveTask(ctx, task.ID, "", false); !errors.Is(err, store.ErrBadState) {
+	if err := h.st.ApproveTask(ctx, task.ID, ""); !errors.Is(err, store.ErrBadState) {
 		t.Fatalf("cannot approve while a question is open, got %v", err)
 	}
 	if err := h.st.ReplyToTask(ctx, task.ID, "5万円です", nil); err != nil {
@@ -252,7 +252,7 @@ func TestRetryWithBackoffThenFailAndRequeue(t *testing.T) {
 	}
 	h.drain()
 	d, _ := h.st.GetTaskDetail(ctx, task.ID)
-	if d.Task.State != store.TaskAwaitingApproval || d.Task.LastError != "" {
+	if d.Task.State != store.TaskDone || d.Task.LastError != "" {
 		t.Fatalf("re-queued task should succeed: %+v", d.Task)
 	}
 	failed := 0
@@ -317,7 +317,7 @@ func TestExpiredLeaseIsReclaimed(t *testing.T) {
 	if n := h.drain(); n != 2 {
 		t.Fatalf("after the lease expires the job must be picked up, ran %d", n)
 	}
-	if task := h.onlyTask(); task.State != store.TaskAwaitingApproval {
+	if task := h.onlyTask(); task.State != store.TaskDone {
 		t.Fatalf("unexpected task: %+v", task)
 	}
 }

@@ -70,7 +70,7 @@ func TestPlanDue(t *testing.T) {
 }
 
 // The secretary names the deadline and the app sets a tentative date a week ahead; the task stays on the list
-// as the human's to-do after confirmation; once the human sets the date, the secretary no longer changes it.
+// as the human's to-do; once the human sets the date, the secretary no longer changes it.
 func TestDueDateAndTodo(t *testing.T) {
 	h := newHarness(t, triageTask("ふるさと納税の対応"))
 	ctx := context.Background()
@@ -93,15 +93,13 @@ func TestDueDateAndTodo(t *testing.T) {
 		t.Fatalf("first work input: %+v", got)
 	}
 
-	// Only a to-do can be completed directly; a task waiting for confirmation cannot.
-	if err := h.st.CompleteTask(ctx, task.ID); !errors.Is(err, store.ErrBadState) {
-		t.Fatalf("complete before confirming: %v", err)
-	}
-	if err := h.st.ApproveTask(ctx, task.ID, "", true); err != nil {
-		t.Fatal(err)
-	}
+	// Work of the human's own remains, so the task is a to-do without anyone confirming it. There is no
+	// reply draft, so there is nothing to approve.
 	if got := h.onlyTask().State; got != store.TaskTodo {
 		t.Fatalf("state %q, want todo", got)
+	}
+	if err := h.st.ApproveTask(ctx, task.ID, ""); !errors.Is(err, store.ErrBadState) {
+		t.Fatalf("approve without a reply draft: %v", err)
 	}
 
 	// Asking for more work from a to-do: the secretary may revise its own tentative date.
@@ -149,8 +147,18 @@ func TestDueDateAndTodo(t *testing.T) {
 		t.Fatalf("wished date: %+v", got)
 	}
 
-	if err := h.st.ApproveTask(ctx, task.ID, "", true); err != nil {
-		t.Fatal(err)
+	// Nothing was left for the human that time, so the task finished by itself. Only a to-do can be completed
+	// by hand; an instruction reopens the finished task, and work of the human's own makes it a to-do again.
+	if got := h.onlyTask().State; got != store.TaskDone {
+		t.Fatalf("state %q, want done", got)
+	}
+	if err := h.st.CompleteTask(ctx, task.ID); !errors.Is(err, store.ErrBadState) {
+		t.Fatalf("complete a finished task: %v", err)
+	}
+	h.llm.replies = append(h.llm.replies, workDates("", in(5), "自分で申請するため", true))
+	rework("やはり自分で申請する")
+	if got := h.onlyTask().State; got != store.TaskTodo {
+		t.Fatalf("state %q, want todo", got)
 	}
 	if err := h.st.CompleteTask(ctx, task.ID); err != nil {
 		t.Fatal(err)
@@ -165,7 +173,7 @@ func TestDueDateAndTodo(t *testing.T) {
 func TestSearchOnlyForSelfEnteredRequests(t *testing.T) {
 	ctx := context.Background()
 	run := func(agentCanSearch bool, add func(h *harness)) (*harness, llm.Request) {
-		h := newHarness(t, triageTask("調べる"), workOut("ok", "", ""))
+		h := newHarness(t, triageTask("調べる"), workOut("ok", "調べた結果です。", ""))
 		h.llm.canSearch = agentCanSearch
 		add(h)
 		h.drain()
@@ -238,7 +246,7 @@ func TestQuestionKeepsDateAndOffersAnswers(t *testing.T) {
 	}
 	h.drain()
 	got := h.onlyTask()
-	if got.State != store.TaskAwaitingApproval || got.Due != in(33) || got.Deadline != in(40) || len(got.QuestionOptions) != 0 {
+	if got.State != store.TaskTodo || got.Due != in(33) || got.Deadline != in(40) || len(got.QuestionOptions) != 0 {
 		t.Fatalf("after the answer: %+v", got)
 	}
 	var conv struct {

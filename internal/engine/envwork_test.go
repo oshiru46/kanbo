@@ -61,7 +61,7 @@ func TestEnvironmentCheckStep(t *testing.T) {
 	if in := h.llm.calls[len(h.llm.calls)-1].Input; !strings.Contains(in, "[OK] エージェントを動かす") {
 		t.Errorf("the answer must be written from the checks: %s", in)
 	}
-	if task := h.onlyTask(); task.State != store.TaskAwaitingApproval || task.Research != "使える状態です" {
+	if task := h.onlyTask(); task.State != store.TaskDone || task.Research != "使える状態です" {
 		t.Errorf("task: %+v", task)
 	}
 }
@@ -145,7 +145,7 @@ func TestHostWorkIsOffByDefault(t *testing.T) {
 	if steps := h.steps(); len(steps) != 1 || steps[0].State != store.StepDone || len(coder.calls) != 0 {
 		t.Fatalf("steps: %s (coder calls: %d)", stepSummary(steps), len(coder.calls))
 	}
-	if task := h.onlyTask(); task.State != store.TaskAwaitingApproval || task.Research != "このPCの状態を確かめる" {
+	if task := h.onlyTask(); task.State != store.TaskDone || task.Research != "このPCの状態を確かめる" {
 		t.Errorf("task: %+v", task)
 	}
 }

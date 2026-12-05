@@ -69,7 +69,7 @@ func TestCandidatesOnlyFromOwnRequests(t *testing.T) {
 
 // Asked to do a candidate, the secretary says which one the task is; the candidate follows the task.
 func TestSecretaryStartsACandidate(t *testing.T) {
-	out := workOut("止める入口を足す方針", "", "")
+	out := workOut("止める入口を足す方針", "", "どの画面に置きますか")
 	out["project"], out["candidate_start"] = "Kanbo", "ステップを止める"
 	h, p := projectHarness(t, out)
 	h.addSelf("Kanbo の「ステップを止める」を実装して")

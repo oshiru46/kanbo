@@ -89,7 +89,7 @@ func TestReminder(t *testing.T) {
 	if err := st.ReplyToTask(ctx, task.ID, "済んでいる", nil); err != nil {
 		t.Fatal(err)
 	}
-	save(store.WorkResult{Summary: "申請書を出しましょう。", Due: "2026-12-26"})
+	save(store.WorkResult{Summary: "申請書を出しましょう。", Due: "2026-12-26", UserAction: true})
 	check(1)
 	if !strings.HasPrefix(fake.sent[0], "Kanbo：期限が近いタスク|ふるさと納税の対応（期限 12/26 · あと2日）") {
 		t.Fatalf("after answer: %s", fake.sent[0])
@@ -127,7 +127,7 @@ func TestReminder(t *testing.T) {
 	check(1)
 
 	// A finished task is silent.
-	if err := st.ApproveTask(ctx, task.ID, "", false); err != nil {
+	if err := st.CompleteTask(ctx, task.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.SetDue(ctx, task.ID, "2027-01-02"); err != nil {

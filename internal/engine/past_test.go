@@ -47,7 +47,7 @@ func TestWorkIsShownApprovedPastTasks(t *testing.T) {
 		t.Fatalf("first task has no past: %+v", got.PastTasks)
 	}
 	// The human edits the draft before approving; the edited text is what gets reused.
-	if err := h.st.ApproveTask(ctx, h.onlyTask().ID, "人間が直して承認した返信", false); err != nil {
+	if err := h.st.ApproveTask(ctx, h.onlyTask().ID, "人間が直して承認した返信"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -74,7 +74,7 @@ func TestWorkIsShownApprovedPastTasks(t *testing.T) {
 func TestWorkRetitlesTask(t *testing.T) {
 	retitled := workOut("期限は木曜に変更", "", "")
 	retitled["title"] = "設計書のレビュー（木曜午前まで）"
-	h := newHarness(t, triageTask("設計書のレビュー（金曜まで）"), workOut("金曜まで", "", ""), nil, retitled)
+	h := newHarness(t, triageTask("設計書のレビュー（金曜まで）"), workOut("金曜まで", "金曜までに確認します。", ""), nil, retitled)
 	h.llm.replies[2] = joinFirst(t)
 	ctx := context.Background()
 	h.add("設計書のレビューを金曜までにお願いします")
@@ -95,7 +95,7 @@ func TestWorkRetitlesTask(t *testing.T) {
 	if err := json.Unmarshal([]byte(h.llm.calls[3].Input), &in); err != nil || in.Title != "設計書のレビュー（金曜まで）" {
 		t.Fatalf("work input title %q: %v", in.Title, err)
 	}
-	if hits, err := h.st.Search(ctx, "木曜午前", 10); err != nil || len(hits) != 1 || hits[0].State != store.TaskAwaitingApproval {
+	if hits, err := h.st.Search(ctx, "木曜午前", 10); err != nil || len(hits) != 1 || hits[0].State != store.TaskDone {
 		t.Fatalf("search by new title: %+v %v", hits, err)
 	}
 }

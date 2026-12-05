@@ -106,7 +106,7 @@ func TestFollowUpJoinsExistingTask(t *testing.T) {
 // becomes a task of its own instead of being dropped or attached somewhere arbitrary.
 func TestInvalidExistingTaskBecomesNewTask(t *testing.T) {
 	bogus := m{"decision": "existing_task", "task_id": "task_does_not_exist", "needs_reply": false, "title": "", "reason": "同じ用件"}
-	h := newHarness(t, triageTask("一件目"), workOut("ok", "", ""), bogus, workOut("ok", "", ""), nil, workOut("ok", "", ""))
+	h := newHarness(t, triageTask("一件目"), workOut("ok", "承知しました。", ""), bogus, workOut("ok", "", ""), nil, workOut("ok", "", ""))
 	ctx := context.Background()
 	h.add("会議室の予約をお願いします")
 	h.drain()
@@ -120,7 +120,7 @@ func TestInvalidExistingTaskBecomesNewTask(t *testing.T) {
 
 	// The first task is approved while triage of a third message is choosing it.
 	h.llm.replies[0] = func(req llm.Request) any {
-		if err := h.st.ApproveTask(ctx, first.ID, "", false); err != nil {
+		if err := h.st.ApproveTask(ctx, first.ID, ""); err != nil {
 			t.Error(err)
 		}
 		return m{"decision": "existing_task", "task_id": first.ID, "needs_reply": false, "title": "", "reason": "同じ用件"}
@@ -166,8 +166,8 @@ func TestMessageJoinsWhileWorking(t *testing.T) {
 }
 
 func TestHumanMergesAndSplits(t *testing.T) {
-	h := newHarness(t, triageTask("出張の日程"), workOut("a", "", ""), triageTask("出張のホテル"), workOut("b", "", "どのホテルですか"),
-		workOut("統合後", "", ""), workOut("分離した方", "", ""), workOut("分離後の元", "", ""))
+	h := newHarness(t, triageTask("出張の日程"), workOut("a", "日程の案です。", ""), triageTask("出張のホテル"), workOut("b", "", "どのホテルですか"),
+		workOut("統合後", "統合後の案です。", ""), workOut("分離した方", "", ""), workOut("分離後の元", "", ""))
 	ctx := context.Background()
 	evA := h.add("出張の日程を決めてください")
 	h.drain()
@@ -241,7 +241,7 @@ func TestHumanMergesAndSplits(t *testing.T) {
 
 // A task merged away while its work job is still queued or running must not fail the job.
 func TestMergeWhileWorkIsQueued(t *testing.T) {
-	h := newHarness(t, triageTask("一つ目"), workOut("a", "", ""), triageTask("二つ目"))
+	h := newHarness(t, triageTask("一つ目"), workOut("a", "資料の案です。", ""), triageTask("二つ目"))
 	ctx := context.Background()
 	h.add("資料を作ってください")
 	h.drain()
@@ -260,7 +260,7 @@ func TestMergeWhileWorkIsQueued(t *testing.T) {
 	}, workOut("統合後", "", ""))
 	h.drain()
 	d := h.detail(h.onlyTask().ID)
-	if d.Task.ID != a.ID || d.Task.Research != "統合後" || len(d.Sources) != 2 || d.Task.State != store.TaskAwaitingApproval {
+	if d.Task.ID != a.ID || d.Task.Research != "統合後" || len(d.Sources) != 2 || d.Task.State != store.TaskDone {
 		t.Fatalf("task: %+v sources=%d", d.Task, len(d.Sources))
 	}
 }
