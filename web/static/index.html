@@ -842,7 +842,31 @@ async function sendInstruction(id) {
   await loadProjects();
 }
 // ---- the project screen: tabs and overview panels that follow the project's kind ----
-const PTAB = { overview: '概要', board: 'かんばん', processing: 'AIの処理', candidates: '候補', settings: 'プロジェクト設定' };
+const PTAB = { overview: '概要', board: 'かんばん', processing: 'AIの処理', candidates: '候補', artifacts: '成果物（HTML）', settings: 'プロジェクト設定' };
+// HTML files of the project's repository, shown in a sandboxed iframe (no allow-same-origin: the page cannot reach Kanbo's API).
+const artState = {};
+const artOf = id => artState[id] || (artState[id] = { list: null, sel: '', error: '', rev: 0 });
+const artUrl = (id, path) => '/artifacts/' + encodeURIComponent(id) + '/' + path.split('/').map(encodeURIComponent).join('/');
+async function loadArtifacts(id) {
+  const s = artOf(id);
+  try { const r = await api('GET', '/api/projects/' + encodeURIComponent(id) + '/artifacts'); s.list = r.artifacts; s.truncated = r.truncated; s.error = ''; if (!s.list.some(a => a.path === s.sel)) s.sel = ''; }
+  catch (err) { s.list = []; s.error = String(err.message || err); }
+  renderProjects();
+}
+function projectArtifacts(p) {
+  const s = artOf(p.id);
+  if (!p.repo) return '<div class="empty">リポジトリが設定されていません。</div>';
+  if (!s.list) { loadArtifacts(p.id); return '<div class="empty">読み込み中…</div>'; }
+  const url = s.sel ? artUrl(p.id, s.sel) + '?v=' + s.rev : '';
+  return `
+    <div class="row"><select data-art-select aria-label="表示するHTML" style="flex:1;min-width:0">
+      <option value="">選んでください（${s.list.length}件${s.truncated ? '、新しい順に一部' : ''}）</option>
+      ${s.list.map(a => `<option value="${esc(a.path)}" ${a.path === s.sel ? 'selected' : ''}>${esc(a.path)}</option>`).join('')}</select>
+      <button data-art-reload>一覧と表示を更新</button>
+      ${s.sel ? `<a href="${esc(url)}" target="_blank" rel="noopener"><button type="button">別タブで開く</button></a>` : ''}</div>
+    ${s.error ? `<div class="notice bad">${esc(s.error)}</div>` : ''}
+    ${s.sel ? `<iframe src="${esc(url)}" sandbox="allow-scripts" referrerpolicy="no-referrer" style="width:100%;height:70vh;border:1px solid var(--line,#ccc);background:#fff;margin-top:8px"></iframe>` : '<div class="empty">リポジトリ内の .html を一覧します。選ぶとここに表示します。</div>'}`;
+}
 const NEEDS_ME = ['waiting_human', 'awaiting_approval', 'todo', 'failed'];
 const projTab = {}, projAct = {};
 const DEFAULT_KIND = { id: 'other', label: 'その他', tabs: ['overview', 'board', 'processing', 'candidates', 'settings'], panels: ['needs', 'tasks', 'active', 'candidates', 'env', 'timeline'] };
@@ -903,14 +927,15 @@ function renderProjects() {
   const p = projectData.projects.find(p => p.id === curProject);
   if (!p) { $('#projectList').innerHTML = curProject === 'new' ? '' : '<div class="empty pscreen">プロジェクトはまだありません。左の「＋」から追加します。</div>'; return; }
   const kind = kindOf(p), a = actOf(p.id);
-  const tab = kind.tabs.includes(projTab[p.id]) ? projTab[p.id] : kind.tabs[0];
+  const tabs = p.repo ? kind.tabs.flatMap(t => t === 'settings' ? ['artifacts', t] : [t]) : kind.tabs;
+  const tab = tabs.includes(projTab[p.id]) ? projTab[p.id] : tabs[0];
   const body = tab === 'overview' ? `<div class="panels">${[...kind.panels.filter(n => PANELS[n]).map(n => PANELS[n](p, a)), memoryPanel()].join('')}</div>`
-    : tab === 'board' ? projectBoard(a) : tab === 'processing' ? projectProcessing(a) : tab === 'candidates' ? projectCandidates(p) : projectSettings(p);
+    : tab === 'board' ? projectBoard(a) : tab === 'processing' ? projectProcessing(a) : tab === 'candidates' ? projectCandidates(p) : tab === 'artifacts' ? projectArtifacts(p) : projectSettings(p);
   $('#projectList').innerHTML = `
     <div class="pscreen" data-project="${esc(p.id)}">
       <div class="phead"><h1>${esc(p.name)}</h1><span class="pill">進め方：${esc(kind.label)}</span>${p.repo ? `<span class="pill">${esc(p.repo)}</span>` : ''}</div>
       ${p.description ? `<small class="body">${esc(p.description)}</small>` : ''}
-      <div class="tabs" style="padding-left:0;padding-right:0;margin-top:8px">${kind.tabs.map(t => `<button data-ptab="${t}" class="${t === tab ? 'on' : ''}">${PTAB[t]}${t === 'candidates' ? `（${p.candidates.filter(c => c.state === 'open').length}）` : t === 'processing' && a.counts && (a.counts.running || a.counts.queued) ? `（${(a.counts.running || 0) + (a.counts.queued || 0)}）` : ''}</button>`).join('')}</div>
+      <div class="tabs" style="padding-left:0;padding-right:0;margin-top:8px">${tabs.map(t => `<button data-ptab="${t}" class="${t === tab ? 'on' : ''}">${PTAB[t]}${t === 'candidates' ? `（${p.candidates.filter(c => c.state === 'open').length}）` : t === 'processing' && a.counts && (a.counts.running || a.counts.queued) ? `（${(a.counts.running || 0) + (a.counts.queued || 0)}）` : ''}</button>`).join('')}</div>
       ${body}
       <div class="dock"><div>${instructBlock(p)}</div><div>${chatBlock(p)}</div></div>
     </div>`;
@@ -986,6 +1011,7 @@ $('#projectList').addEventListener('click', e => {
   const id = project.dataset.project, url = '/api/projects/' + encodeURIComponent(id);
   const ptab = has('[data-ptab]');
   if (ptab) { projTab[project.dataset.project] = ptab.dataset.ptab; return renderProjects(); }
+  if (has('[data-art-reload]')) { const s = artOf(id); s.rev++; return loadArtifacts(id); }
   if (has('[data-goto-set]')) return showView('settings', has('[data-goto-set]').dataset.gotoSet);
   if (has('[data-chat-open]')) { chatOf(id).open = true; renderProjects(); return loadChat(id); }
   if (has('[data-chat-close]')) { chatOf(id).open = false; return renderProjects(); }
@@ -1224,6 +1250,10 @@ document.addEventListener('click', e => {
   }
 });
 
+$('#projectList').addEventListener('change', e => {
+  const sel = e.target.closest('[data-art-select]'), pr = e.target.closest('[data-project]');
+  if (sel && pr) { artOf(pr.dataset.project).sel = sel.value; renderProjects(); }
+});
 $('#graphCategory').addEventListener('change', e => { graphFilter.category = e.target.value; renderGraph(); });
 $('#graphAll').addEventListener('change', e => { graphFilter.all = e.target.checked; refresh().catch(showError); });
 
