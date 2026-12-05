@@ -47,6 +47,11 @@ func TestWorkResultEndsWithoutConfirmation(t *testing.T) {
 		}
 	}
 
+	// A task with a date stays open although nothing is left for the secretary: the human says when it is met.
+	if dated := work("金曜までに調べて", WorkResult{Research: "調べた", Due: "2031-01-10"}); dated.State != TaskTodo {
+		t.Errorf("a dated task must not be closed unseen: %s", dated.State)
+	}
+
 	// Only a reply draft can be approved.
 	for _, id := range []string{done.ID, todo.ID, asked.ID} {
 		if err := st.ApproveTask(ctx, id, ""); !errors.Is(err, ErrBadState) {
@@ -74,6 +79,10 @@ func TestWorkResultEndsWithoutConfirmation(t *testing.T) {
 	if _, err := st.db.ExecContext(ctx, `UPDATE tasks SET draft='' WHERE id IN (?,?)`, stuckDone.ID, stuckTodo.ID); err != nil {
 		t.Fatal(err)
 	}
+	// The store as it was before the confirmation went away: the move has not happened yet.
+	if _, err := st.db.ExecContext(ctx, `DELETE FROM settings WHERE key='moved_unconfirmed'`); err != nil {
+		t.Fatal(err)
+	}
 	st.Close()
 	st2, err := Open(path)
 	if err != nil {
@@ -84,5 +93,19 @@ func TestWorkResultEndsWithoutConfirmation(t *testing.T) {
 		if got, _ := st2.GetTask(ctx, id); got.State != want {
 			t.Errorf("after reopening the store, %s: %s, want %s", got.Title, got.State, want)
 		}
+	}
+
+	// It happens once: a task that gets there later is left for the human.
+	if _, err := st2.db.ExecContext(ctx, `UPDATE tasks SET draft='' WHERE id=?`, keeps.ID); err != nil {
+		t.Fatal(err)
+	}
+	st2.Close()
+	st3, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st3.Close()
+	if got, _ := st3.GetTask(ctx, keeps.ID); got.State != TaskAwaitingApproval {
+		t.Errorf("moved a second time: %s", got.State)
 	}
 }

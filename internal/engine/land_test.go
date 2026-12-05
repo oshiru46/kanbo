@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -114,20 +115,28 @@ func TestConflictLeavesTheBranchForTheHuman(t *testing.T) {
 	}
 }
 
-// A file the user has not committed is never overwritten, and does not stop the merge: the work goes in, the
-// file stays as it is and is named in the note, and the command after the merge is not run on stale files.
+// A file the user has not committed is never overwritten: when it is where the work puts one, the merge is
+// refused, nothing changes, and the note names the file. Once it is out of the way the work goes in.
 func TestUncommittedChangesAreNotOverwritten(t *testing.T) {
 	h, repo, run := landing(t, store.Environment{}, false, func(repo string) {
 		if err := os.WriteFile(filepath.Join(repo, "NOTES.md"), []byte("draft\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	})
-	if got, _ := os.ReadFile(filepath.Join(repo, "NOTES.md")); string(got) != "draft\n" || len(openBranches(t, h)) != 0 || run.Landed != store.LandMerged ||
-		!strings.Contains(run.LandNote, "未コミット") || !strings.Contains(run.LandNote, "NOTES.md") {
+	head := mustGit(t, repo, "rev-parse", "HEAD")
+	if got, _ := os.ReadFile(filepath.Join(repo, "NOTES.md")); string(got) != "draft\n" || len(openBranches(t, h)) != 1 || run.Landed != "" ||
+		!strings.Contains(run.LandNote, "未コミット") || !strings.Contains(run.LandNote, "NOTES.md") || !strings.Contains(run.LandNote, "何も変えていません") {
 		t.Fatalf("file: %q, landed %q (%s)", got, run.Landed, run.LandNote)
 	}
-	if got := mustGit(t, repo, "show", "HEAD:NOTES.md"); got != "memo" {
-		t.Errorf("the work must be in HEAD: %q", got)
+	if mustGit(t, repo, "status", "--porcelain") != "?? NOTES.md" {
+		t.Errorf("the repository must be as it was: %s", mustGit(t, repo, "status", "--porcelain"))
+	}
+	os.Remove(filepath.Join(repo, "NOTES.md"))
+	if err := h.eng.Land(context.Background(), run.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(repo, "NOTES.md")); string(got) != "memo\n" || mustGit(t, repo, "rev-parse", "HEAD") == head || len(openBranches(t, h)) != 0 {
+		t.Errorf("the work must be in: %q", got)
 	}
 }
 
@@ -293,9 +302,9 @@ func TestRevertAMergeCommit(t *testing.T) {
 	}
 }
 
-// Uncommitted changes never stop the merge. Files they do not touch are updated; a file with changes of the
-// human's is left as it is and named, whether the changes are in another part of it or in the same lines.
-func TestTakingInAroundUncommittedChanges(t *testing.T) {
+// Uncommitted changes where the work changes something stop the merge, and then nothing at all is changed:
+// not the branch, not the index, not a file. Changes elsewhere do not matter.
+func TestUncommittedChangesInTheWayStopTheMerge(t *testing.T) {
 	ctx := context.Background()
 	const text = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n"
 	setup := func(local string) (repo, head string) {
@@ -306,6 +315,10 @@ func TestTakingInAroundUncommittedChanges(t *testing.T) {
 		mustGit(t, repo, "checkout", "-q", "-b", "kanbo/work")
 		commitFile(t, repo, "a.txt", strings.Replace(text, "one", "ONE", 1))
 		commitFile(t, repo, "b.txt", "B\n")
+		if err := os.Mkdir(filepath.Join(repo, "dir"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		commitFile(t, repo, "dir/new.txt", "new\n")
 		mustGit(t, repo, "checkout", "-q", base)
 		mustGit(t, repo, "config", "branch.kanbo/work."+baseKey, base)
 		if local != "" {
@@ -323,47 +336,54 @@ func TestTakingInAroundUncommittedChanges(t *testing.T) {
 		return string(got)
 	}
 
-	// (a) Nothing uncommitted: everything is updated.
+	// Nothing uncommitted: everything is updated.
 	repo, head := setup("")
-	if _, from, to, stale, err := merge(ctx, host{}, repo, "kanbo/work", false); err != nil || from != head || to == head || len(stale) != 0 {
-		t.Fatalf("merge: %v (%s..%s) %v", err, from, to, stale)
+	if _, from, to, err := merge(ctx, host{}, repo, "kanbo/work", false); err != nil || from != head || to == head {
+		t.Fatalf("merge: %v (%s..%s)", err, from, to)
 	}
 	if read(repo, "a.txt") != strings.Replace(text, "one", "ONE", 1) || read(repo, "b.txt") != "B\n" || mustGit(t, repo, "status", "--porcelain") != "" || hasBranch(ctx, host{}, repo, "kanbo/work") {
 		t.Errorf("status %q", mustGit(t, repo, "status", "--porcelain"))
 	}
 
-	// (c) Uncommitted changes to a file the work changed: the merge is done, the file is not touched.
+	// Uncommitted changes to a file the work changed, in another part of it or in the same lines: refused.
 	for _, local := range []string{strings.Replace(text, "seven", "SEVEN", 1), strings.Replace(text, "one", "uno", 1)} {
 		repo, head = setup(local)
-		_, from, to, stale, err := merge(ctx, host{}, repo, "kanbo/work", false)
-		if err != nil || from != head || to == head || len(stale) != 1 || stale[0] != "a.txt" {
-			t.Fatalf("merge: %v (%s..%s) %v", err, from, to, stale)
+		_, _, _, err := merge(ctx, host{}, repo, "kanbo/work", false)
+		if err == nil || !strings.Contains(err.Error(), "a.txt") || !strings.Contains(err.Error(), "何も変えていません") {
+			t.Fatalf("merge: %v", err)
 		}
-		if read(repo, "a.txt") != local || read(repo, "b.txt") != "B\n" || mustGit(t, repo, "stash", "list") != "" || hasBranch(ctx, host{}, repo, "kanbo/work") {
-			t.Errorf("a.txt %q", read(repo, "a.txt"))
-		}
-		if st := mustGit(t, repo, "status", "--porcelain"); st != "M a.txt" {
-			t.Errorf("status %q", st)
-		}
-		if got := mustGit(t, repo, "show", "HEAD:a.txt"); !strings.HasPrefix(got, "ONE\n") {
-			t.Errorf("the merge must be in HEAD: %q", got)
+		if read(repo, "a.txt") != local || read(repo, "b.txt") != "b\n" || mustGit(t, repo, "rev-parse", "HEAD") != head ||
+			mustGit(t, repo, "status", "--porcelain") != "M a.txt" || !hasBranch(ctx, host{}, repo, "kanbo/work") {
+			t.Errorf("the repository must be as it was: %q", mustGit(t, repo, "status", "--porcelain"))
 		}
 	}
 
-	// (d) Uncommitted changes to a file the work did not change do not matter.
+	// An untracked file where the work needs a folder: refused, and the file is still there.
+	repo, head = setup("")
+	if err := os.WriteFile(filepath.Join(repo, "dir"), []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := merge(ctx, host{}, repo, "kanbo/work", false); err == nil || !strings.Contains(err.Error(), "何も変えていません") {
+		t.Fatalf("merge: %v", err)
+	}
+	if read(repo, "dir") != "mine\n" || read(repo, "b.txt") != "b\n" || mustGit(t, repo, "rev-parse", "HEAD") != head || !hasBranch(ctx, host{}, repo, "kanbo/work") {
+		t.Errorf("the repository must be as it was: %q", mustGit(t, repo, "status", "--porcelain"))
+	}
+
+	// Uncommitted changes to a file the work did not change do not matter.
 	repo, _ = setup("")
 	if err := os.WriteFile(filepath.Join(repo, "c.txt"), []byte("mine\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, stale, err := merge(ctx, host{}, repo, "kanbo/work", false); err != nil || len(stale) != 0 || read(repo, "b.txt") != "B\n" || read(repo, "c.txt") != "mine\n" {
-		t.Fatalf("merge: %v %v", err, stale)
+	if _, _, _, err := merge(ctx, host{}, repo, "kanbo/work", false); err != nil || read(repo, "b.txt") != "B\n" || read(repo, "c.txt") != "mine\n" {
+		t.Fatalf("merge: %v", err)
 	}
 
-	// (b) Both sides changed the same lines of the branch: refused, nothing changed.
+	// Both sides committed changes to the same lines: a conflict, nothing changed.
 	repo, head = setup("")
 	commitFile(t, repo, "a.txt", strings.Replace(text, "one", "uno", 1))
 	head = mustGit(t, repo, "rev-parse", "HEAD")
-	_, _, _, _, err := merge(ctx, host{}, repo, "kanbo/work", false)
+	_, _, _, err := merge(ctx, host{}, repo, "kanbo/work", false)
 	if err == nil || !strings.Contains(err.Error(), "衝突") || !strings.Contains(err.Error(), "a.txt") {
 		t.Fatalf("merge: %v", err)
 	}
@@ -390,5 +410,56 @@ func TestOpenBranchHintMatchesList(t *testing.T) {
 	text, err = h.eng.landFinished(ctx, run.TaskID, h.steps())
 	if err != nil || strings.Contains(text, "マージ待ちの変更") || len(openBranches(t, h)) != 0 {
 		t.Errorf("settled branch: %q, %v", text, err)
+	}
+}
+
+// Work that is not finished cannot be taken in, by whatever button: while the task still has a step to run,
+// its branch holds half of the change. It is not listed as waiting either. Once the steps are over it is.
+func TestUnfinishedWorkIsNotTakenIn(t *testing.T) {
+	ctx := context.Background()
+	h, repo, run := landing(t, store.Environment{ManualMerge: true}, false, nil)
+	if len(openBranches(t, h)) != 1 {
+		t.Fatalf("finished work that was held back must be listed: %s", run.LandNote)
+	}
+	// A new round of the task begins: its first step is running.
+	sources, err := h.st.RoundSources(ctx, run.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.RestartTask(ctx, run.TaskID, "もう一度"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.BeginRound(ctx, run.TaskID, sources); err != nil {
+		t.Fatal(err)
+	}
+	head := mustGit(t, repo, "rev-parse", "HEAD")
+	if err := h.eng.Land(ctx, run.TaskID); err == nil || !strings.Contains(err.Error(), "作業の途中") {
+		t.Fatalf("land: %v", err)
+	}
+	if mustGit(t, repo, "rev-parse", "HEAD") != head || !hasBranch(ctx, host{}, repo, run.Branch) || len(openBranches(t, h)) != 0 {
+		t.Errorf("nothing may be merged, and the branch is not listed as waiting")
+	}
+}
+
+// The check sees what the merge would make, not the work alone: a pass is for the work together with the
+// target branch as it was, and when the target has moved since, the merge button checks again.
+func TestCheckSeesTheMergeResult(t *testing.T) {
+	ctx := context.Background()
+	command := "test ! -f later.txt"
+	if runtime.GOOS == "windows" {
+		command = "if (Test-Path later.txt) { exit 7 }"
+	}
+	h, repo, run := landingBefore(t, &store.Environment{ManualMerge: true}, command)
+	if run.Landed != "" || !strings.Contains(run.LandNote, "検査は済んでいます") {
+		t.Fatalf("the work alone passes and waits: %q (%s)", run.Landed, run.LandNote)
+	}
+	// The target moves on, to something the work does not go with.
+	commitFile(t, repo, "later.txt", "x\n")
+	head := mustGit(t, repo, "rev-parse", "HEAD")
+	if err := h.eng.Land(ctx, run.TaskID); err == nil || !strings.Contains(err.Error(), "マージ前の検査に失敗") {
+		t.Fatalf("land: %v", err)
+	}
+	if mustGit(t, repo, "rev-parse", "HEAD") != head {
+		t.Errorf("work that fails together with the target must not go in")
 	}
 }

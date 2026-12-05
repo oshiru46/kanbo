@@ -212,10 +212,13 @@ func (h host) runCommand(ctx context.Context, dir, command string, env ...string
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
 	var cmd *exec.Cmd
+	pid := ""
 	switch {
 	case !h.local():
-		// A login shell, so that what the user's profile puts on PATH is found.
-		cmd = h.command(ctx, dir, env, "bash", "-lc", command)
+		// A login shell, so that what the user's profile puts on PATH is found. Guarded, so that giving up on
+		// it here also ends it there.
+		pid = llm.NewPidFile()
+		cmd = h.command(ctx, dir, env, "bash", "-lc", llm.GuardedLine, pid, command)
 	case runtime.GOOS == "windows":
 		// Output as UTF-8, and the command's own failure as the exit code.
 		cmd = h.command(ctx, dir, env, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
@@ -227,6 +230,9 @@ func (h host) runCommand(ctx context.Context, dir, command string, env ...string
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
+	if ctx.Err() != nil && pid != "" {
+		llm.StopRemote(h.distro, pid)
+	}
 	output = strings.TrimSpace(strings.ToValidUTF8(out.String(), "?"))
 	if r := []rune(output); len(r) > maxOpOutput {
 		output = "…" + string(r[len(r)-maxOpOutput:])

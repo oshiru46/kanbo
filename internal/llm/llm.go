@@ -180,9 +180,12 @@ func (c *ClaudeCLI) run(ctx context.Context, req Request, dir, distro string, pr
 	}
 	cmd := killTree(exec.CommandContext(ctx, c.Bin, append(args, toolArgs...)...))
 	cmd.Dir = dir
+	pid := ""
 	if distro != "" {
-		// Through a login shell, so that the CLI is found where the user's profile puts it on PATH.
-		cmd = wslCommand(ctx, distro, dir, "bash", append([]string{"-lc", `exec claude "$@"`, "claude"}, append(args, toolArgs...)...)...)
+		// Through a login shell, so that the CLI is found where the user's profile puts it on PATH. Guarded,
+		// so that stopping it here also stops it there (see remote.go).
+		pid = NewPidFile()
+		cmd = wslCommand(ctx, distro, dir, "bash", append([]string{"-lc", Guarded, pid, "claude"}, append(args, toolArgs...)...)...)
 	}
 	cmd.Stdin = strings.NewReader(req.Input)
 	var stdout, stderr bytes.Buffer
@@ -209,6 +212,9 @@ func (c *ClaudeCLI) run(ctx context.Context, req Request, dir, distro string, pr
 		stream.flush()
 	}
 	if ctx.Err() != nil {
+		if pid != "" {
+			StopRemote(distro, pid) // the local end is gone; what it started there is not, by itself
+		}
 		return Response{}, ctx.Err()
 	}
 

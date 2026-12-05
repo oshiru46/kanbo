@@ -266,6 +266,9 @@ type sourceInput struct {
 	Channel string `json:"channel"`
 	From    string `json:"from"`
 	Text    string `json:"text"`
+	// Images is how many pictures came with the message. Their content is not given here: only a coding
+	// step is shown them.
+	Images int `json:"images,omitempty"`
 }
 
 func (e *Engine) triage(ctx context.Context, eventID string) error {
@@ -288,12 +291,12 @@ func (e *Engine) triage(ctx context.Context, eventID string) error {
 	in := struct {
 		sourceInput
 		OpenTasks []openTask `json:"open_tasks"`
-	}{sourceInput{ev.Channel, ev.Sender, ev.Body}, []openTask{}}
+	}{sourceInput{ev.Channel, ev.Sender, ev.Body, len(ev.Images)}, []openTask{}}
 	offered := map[string]bool{}
 	for _, r := range related {
 		ot := openTask{ID: r.ID, Title: r.Title, Messages: []sourceInput{}}
 		for _, s := range r.Sources[:min(len(r.Sources), maxRelatedSources)] {
-			ot.Messages = append(ot.Messages, sourceInput{s.Channel, s.Sender, truncate(s.Body, maxRelatedText)})
+			ot.Messages = append(ot.Messages, sourceInput{s.Channel, s.Sender, truncate(s.Body, maxRelatedText), len(s.Images)})
 		}
 		in.OpenTasks = append(in.OpenTasks, ot)
 		offered[r.ID] = true

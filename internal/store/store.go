@@ -329,9 +329,19 @@ func migrate(db *sql.DB) error {
 		}
 	}
 	// Work without a reply draft used to wait for a confirmation that no longer exists (see SaveWorkResult):
-	// what is still waiting for it goes where it would go today.
-	if _, err := db.Exec(`UPDATE tasks SET state=CASE WHEN user_action<>0 THEN ? ELSE ? END WHERE state=? AND draft=''`,
-		TaskTodo, TaskDone, TaskAwaitingApproval); err != nil {
+	// what was still waiting for it when that changed goes where it would go today. Once: a task that gets
+	// into that state later (its draft emptied by hand, say) is the human's to deal with, not moved unseen.
+	const moved = "moved_unconfirmed"
+	var was string
+	if err := db.QueryRow(`SELECT value FROM settings WHERE key=?`, moved).Scan(&was); errors.Is(err, sql.ErrNoRows) {
+		if _, err := db.Exec(`UPDATE tasks SET state=CASE WHEN user_action<>0 OR due<>'' THEN ? ELSE ? END, updated_at=? WHERE state=? AND draft=''`,
+			TaskTodo, TaskDone, nowMS(), TaskAwaitingApproval); err != nil {
+			return err
+		}
+		if _, err := db.Exec(`INSERT INTO settings(key,value) VALUES(?,'1')`, moved); err != nil {
+			return err
+		}
+	} else if err != nil {
 		return err
 	}
 	return nil
@@ -786,13 +796,19 @@ func (s *Store) SaveWorkResult(ctx context.Context, id string, r WorkResult, bas
 		if err != nil {
 			return err
 		}
+		// A task with a date is not closed unseen: reminders stop at a finished task, and whether the date
+		// is met is the human's to say.
+		var due string
+		if err := tx.QueryRowContext(ctx, `SELECT due FROM tasks WHERE id=?`, id).Scan(&due); err != nil {
+			return err
+		}
 		stale := !slices.Equal(current, slices.Sorted(slices.Values(basedOn)))
 		to := TaskAwaitingApproval
 		if stale {
 			to, question = TaskTriaged, ""
 		} else if question != "" {
 			to = TaskWaitingHuman
-		} else if draft == "" && r.UserAction {
+		} else if draft == "" && (r.UserAction || due != "") {
 			to = TaskTodo
 		} else if draft == "" {
 			to = TaskDone

@@ -54,7 +54,7 @@ type Candidate struct {
 
 const (
 	maxCandidateTitle = 120
-	maxCandidateBody  = 4000
+	MaxCandidateBody  = 4000
 )
 
 // The task of a candidate is the one it was linked to, or the one its starting request became. A candidate
@@ -219,7 +219,7 @@ func cleanCandidate(title, body string) (string, string, error) {
 	switch {
 	case title == "" || len([]rune(title)) > maxCandidateTitle:
 		return "", "", fmt.Errorf("%w: a candidate needs a title of at most %d characters", ErrBadInput, maxCandidateTitle)
-	case len([]rune(body)) > maxCandidateBody:
+	case len([]rune(body)) > MaxCandidateBody:
 		return "", "", fmt.Errorf("%w: the candidate's text is too long", ErrBadInput)
 	}
 	return title, body, nil

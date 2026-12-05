@@ -62,3 +62,31 @@ func TestStopCanDiscardChanges(t *testing.T) {
 		t.Errorf("no branch must be left: %q", out)
 	}
 }
+
+// Discarding goes back to where the step began: below what the step itself committed when it ran out of time
+// and was started again, and not below the work of the step before it.
+func TestStepBeganIsBelowItsOwnPartialCommits(t *testing.T) {
+	ctx := context.Background()
+	repo := newRepo(t)
+	commit := func(name, message string) string {
+		commitFile(t, repo, name, name+"\n")
+		mustGit(t, repo, "commit", "--amend", "--no-verify", "-m", message)
+		return mustGit(t, repo, "rev-parse", "HEAD")
+	}
+	earlier := commit("a.txt", "前のステップ\n\nKanbo step step_a")
+	commit("b1.txt", "次のステップ（途中）\n\nKanbo step step_b")
+	head := commit("b2.txt", "次のステップ（途中）\n\nKanbo step step_b")
+	if began, left := stepBegan(ctx, host{}, repo, head, "step_b"); began != earlier || left {
+		t.Errorf("began at %s (left %v), want %s", began, left, earlier)
+	}
+	// A step that committed nothing yet began at the head.
+	if began, left := stepBegan(ctx, host{}, repo, head, "step_c"); began != head || left {
+		t.Errorf("a step without commits: %s %v", began, left)
+	}
+	// Its older commit under someone else's is not dropped, and is reported.
+	other := commit("c.txt", "別の作業\n\nKanbo step step_c")
+	head = commit("b3.txt", "次のステップ（途中）\n\nKanbo step step_b")
+	if began, left := stepBegan(ctx, host{}, repo, head, "step_b"); began != other || !left {
+		t.Errorf("under another step's commit: %s %v, want %s true", began, left, other)
+	}
+}

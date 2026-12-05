@@ -45,60 +45,53 @@ func inUse(ctx context.Context, h host, root, branch string) bool {
 
 // merge takes the work branch into the branch it started from and removes it. On any problem the
 // repository is left as it was. manual is the human asking for it: then a branch whose origin is unknown
-// goes into whatever the repository has checked out. stale names the files of the checkout that could not be
-// brought up to date because the human has uncommitted changes to them; the merge itself is done.
-func merge(ctx context.Context, h host, root, branch string, manual bool) (into, from, to string, stale []string, err error) {
+// goes into whatever the repository has checked out.
+func merge(ctx context.Context, h host, root, branch string, manual bool) (into, from, to string, err error) {
 	if !hasBranch(ctx, h, root, branch) {
-		return "", "", "", nil, errGone
+		return "", "", "", errGone
 	}
 	if inUse(ctx, h, root, branch) {
-		return "", "", "", nil, errors.New("このブランチでは、まだステップが作業中です")
+		return "", "", "", errors.New("このブランチでは、まだステップが作業中です")
 	}
 	base, _ := h.git(ctx, root, "config", "--get", "branch."+branch+"."+baseKey)
 	cur, _ := h.git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if base == "" {
 		if !manual || cur == "" {
-			return "", "", "", nil, errors.New("マージ先のブランチが分かりません")
+			return "", "", "", errors.New("マージ先のブランチが分かりません")
 		}
 		base = cur
 	}
 	if !hasBranch(ctx, h, root, base) {
-		return "", "", "", nil, errors.New("マージ先のブランチ " + base + " がもうありません")
+		return "", "", "", errors.New("マージ先のブランチ " + base + " がもうありません")
 	}
 	from, _ = h.git(ctx, root, "rev-parse", "refs/heads/"+base)
-	result, err := mergeCommit(ctx, h, root, from, branch)
+	result, err := mergeCommit(ctx, h, root, from, branch, true)
 	if err != nil {
-		return "", "", "", nil, err
+		return "", "", "", err
 	}
-	switch at := checkedOutAt(ctx, h, root, base); {
-	case at == "":
+	if at := checkedOutAt(ctx, h, root, base); at == "" {
 		// The target is not checked out anywhere, so no files change: only the branch moves.
 		if _, err := h.git(ctx, root, "update-ref", "-m", "kanbo: merge "+branch, "refs/heads/"+base, result, from); err != nil {
-			return "", "", "", nil, errors.New("マージ先の " + base + " が、マージの途中で別の変更を受けました。もう一度マージしてください")
+			return "", "", "", errors.New("マージ先の " + base + " が、マージの途中で別の変更を受けました。もう一度マージしてください")
 		}
-	case h.sameDir(at, root):
-		if stale, err = advanceCheckedOut(ctx, h, root, base, from, result, branch); err != nil {
-			return "", "", "", nil, err
-		}
-	default:
-		// The target is checked out in another worktree (Kanbo's own home for it, see home.go): git moves
-		// the branch and the files there together, or refuses and changes nothing.
-		if out, err := h.gitAll(ctx, at, "merge", "--ff-only", "--no-verify", result); err != nil {
-			return "", "", "", nil, errors.New("マージ先の " + base + " を開いている作業場所（" + at + "）を更新できませんでした（" + lastLines(out, 1) + "）。そこに未コミットの変更がないか確かめてください")
-		}
+	} else if out, err := h.gitAll(ctx, at, "merge", "--ff-only", "--no-verify", result); err != nil {
+		// The target is checked out (in the repository's folder, or in Kanbo's own home for it, see home.go):
+		// git moves the branch and the files there together, or refuses and changes nothing. It refuses when
+		// uncommitted changes or files of the human's are where the merge changes something.
+		return "", "", "", inTheWay(at, base, out)
 	}
 	to, _ = h.git(ctx, root, "rev-parse", "refs/heads/"+base)
 	if to == from {
 		from, to = "", "" // nothing came in: there is nothing to take back
 	}
 	h.git(ctx, root, "branch", "-D", branch) // a leftover branch would be harmless
-	return base, from, to, stale, nil
+	return base, from, to, nil
 }
 
 // mergeCommit makes the commit that is the result of merging the branch into from, without touching any
 // file or ref. When from is already part of the branch, that is the branch itself (fast-forward). A conflict
 // between the two sides is returned as an error naming the files.
-func mergeCommit(ctx context.Context, h host, root, from, branch string) (string, error) {
+func mergeCommit(ctx context.Context, h host, root, from, branch string, sign bool) (string, error) {
 	if _, err := h.git(ctx, root, "merge-base", "--is-ancestor", from, "refs/heads/"+branch); err == nil {
 		return h.git(ctx, root, "rev-parse", "refs/heads/"+branch)
 	}
@@ -122,91 +115,32 @@ func mergeCommit(ctx context.Context, h host, root, from, branch string) (string
 	tree := strings.TrimSpace(lines[0])
 	// commit-tree does not look at commit.gpgsign by itself: where the user has commits signed, so is this one.
 	args := []string{"commit-tree", tree, "-p", from, "-p", "refs/heads/" + branch, "-m", "Merge branch '" + branch + "'"}
-	if sign, _ := h.git(ctx, root, "config", "--get", "--type=bool", "commit.gpgsign"); sign == "true" {
+	if on, _ := h.git(ctx, root, "config", "--get", "--type=bool", "commit.gpgsign"); sign && on == "true" {
 		args = append(args, "-S")
 	}
 	return h.git(ctx, root, args...)
 }
 
-// advanceCheckedOut moves the checked-out branch from old to result and brings the files along: those the
-// human has not touched are updated; the ones with uncommitted changes of the human's are left exactly as they
-// are (the index follows the new commit, so the human's file shows as a change on top of it) and returned.
-func advanceCheckedOut(ctx context.Context, h host, root, base, old, result, branch string) ([]string, error) {
-	var changed []string
-	if old != result {
-		out, err := h.git(ctx, root, "diff", "--name-only", "--no-renames", old, result)
-		if err != nil {
-			return nil, err
-		}
-		changed = strings.Split(strings.ReplaceAll(out, "\r", ""), "\n")
-	}
-	dirty := map[string]bool{}
-	for _, args := range [][]string{
-		{"diff", "--name-only", "--no-renames", "HEAD"}, // staged and unstaged changes
-		{"ls-files", "--others", "--exclude-standard"},  // files git does not know yet
-	} {
-		out, err := h.git(ctx, root, args...)
-		if err != nil {
-			return nil, err
-		}
-		for _, l := range strings.Split(out, "\n") {
-			dirty[strings.TrimSpace(l)] = true
+// inTheWay says why git would not bring the folder that has the target branch checked out up to date, from
+// what git printed. Uncommitted changes and untracked files where the merge changes something are named.
+func inTheWay(dir, base, out string) error {
+	var files []string
+	listing := false
+	for _, line := range strings.Split(strings.ReplaceAll(out, "\r", ""), "\n") {
+		switch {
+		case strings.Contains(line, "would be overwritten by merge") || strings.Contains(line, "would lose untracked files"):
+			listing = true
+		case listing && strings.HasPrefix(line, "\t"):
+			files = append(files, strings.TrimSpace(line))
+		default:
+			listing = false
 		}
 	}
-	var clean, stale []string
-	for _, f := range changed {
-		if f = strings.TrimSpace(f); f == "" {
-			continue
-		}
-		if dirty[f] {
-			stale = append(stale, f)
-		} else {
-			clean = append(clean, f)
-		}
+	if len(files) == 0 {
+		return errors.New(base + " を開いているフォルダ（" + dir + "）を更新できませんでした（" + lastLines(out, 1) + "）。何も変えていません")
 	}
-	if _, err := h.git(ctx, root, "update-ref", "-m", "kanbo: merge "+branch, "refs/heads/"+base, result, old); err != nil {
-		return nil, errors.New("マージ先の " + base + " が、マージの途中で別の変更を受けました。もう一度マージしてください")
-	}
-	fail := func(err error) ([]string, error) {
-		return stale, errors.New("マージ自体は済みましたが、ファイルの更新に失敗しました（" + err.Error() + "）。git status で確かめてください")
-	}
-	// Files that are still the old commit's get the new commit's content (or are removed), index and all.
-	if len(clean) > 0 {
-		var there, gone []string
-		for _, f := range clean {
-			if _, err := h.git(ctx, root, "cat-file", "-e", result+":"+f); err == nil {
-				there = append(there, f)
-			} else {
-				gone = append(gone, f)
-			}
-		}
-		if len(there) > 0 {
-			if _, err := h.git(ctx, root, append([]string{"checkout", result, "--"}, there...)...); err != nil {
-				return fail(err)
-			}
-		}
-		if len(gone) > 0 {
-			if _, err := h.git(ctx, root, append([]string{"rm", "-q", "-f", "--ignore-unmatch", "--"}, gone...)...); err != nil {
-				return fail(err)
-			}
-		}
-	}
-	if len(stale) > 0 {
-		// Only the index follows; the human's files stay as they are.
-		if _, err := h.git(ctx, root, append([]string{"reset", "-q", result, "--"}, stale...)...); err != nil {
-			return fail(err)
-		}
-	}
-	return stale, nil
-}
-
-// staleNote tells the human which files of the checkout were left alone, and what to do about it.
-func staleNote(stale []string) string {
-	if len(stale) == 0 {
-		return ""
-	}
-	return "。未コミットの変更と重なるため、次のファイルは更新していません（変更は消していません）：" + strings.Join(stale, "、") +
-		"。変更をコミットまたは退避してから、git checkout HEAD -- <ファイル> でマージ後の内容にし、必要なら変更を戻してください"
+	return errors.New(base + " を開いているフォルダ（" + dir + "）に、マージで変わるファイルと重なる未コミットの変更があります：" + strings.Join(files, "、") +
+		"。何も変えていません。その変更をコミットするか元に戻してから、もう一度マージしてください。未コミットの変更があってもマージできるようにするには、実行環境の設定「マージ先のブランチを Kanbo 専用の作業場所に置くリポジトリ」にこのリポジトリを入れます")
 }
 
 // branchGroup is the steps of a task that committed to the same branch of the same repository.
@@ -265,17 +199,25 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 	for _, g := range groups {
 		into, err := "", error(errGone)
 		var from, to string
-		var stale []string
 		checked := false
 		if g.root != "" && hasBranch(ctx, g.h, g.root, g.branch) && !inUse(ctx, g.h, g.root, g.branch) {
 			// The checks run as soon as the work is finished, before anyone presses the merge button: a
 			// recorded pass for this very commit is trusted, so the button merges at once. The human taking in
 			// work that already failed its check is overriding it.
+			// What is checked is what the merge would make, and a pass holds for exactly that: the work and
+			// the target branch as they both are now. When the target has moved since, it is checked again.
 			head, _ := g.h.git(ctx, g.root, "rev-parse", "refs/heads/"+g.branch)
+			result := head
+			if base, _ := g.h.git(ctx, g.root, "config", "--get", "branch."+g.branch+"."+baseKey); base != "" && hasBranch(ctx, g.h, g.root, base) {
+				tip, _ := g.h.git(ctx, g.root, "rev-parse", "refs/heads/"+base)
+				head += " " + tip
+				// A conflict leaves nothing to check: the merge below reports it.
+				result, _ = mergeCommit(ctx, g.h, g.root, tip, g.branch, false)
+			}
 			if done, _ := e.Store.CheckedHead(ctx, g.ids); done != "" && done == head {
 				checked = true
-			} else if !(manual && e.checkAlreadyFailed(ctx, taskID, g)) {
-				why, ran := e.beforeMerge(ctx, g)
+			} else if result != "" && !(manual && e.checkAlreadyFailed(ctx, taskID, g)) {
+				why, ran := e.beforeMerge(ctx, g, result)
 				if why != "" {
 					if first == nil {
 						first = errors.New(why)
@@ -304,7 +246,7 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 			}
 		}
 		if g.root != "" {
-			into, from, to, stale, err = merge(ctx, g.h, g.root, g.branch, manual)
+			into, from, to, err = merge(ctx, g.h, g.root, g.branch, manual)
 			if err == nil && to != "" {
 				if err := e.Store.SetMergeRange(ctx, g.ids, into, from, to); err != nil {
 					return err
@@ -313,7 +255,7 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 		}
 		switch {
 		case err == nil:
-			err = e.Store.SetLanding(ctx, taskID, g.ids, store.LandMerged, into+" にマージしました"+e.afterMergeUnlessStale(ctx, g, into, to, stale), "変更をマージしました："+into+" ← "+g.branch)
+			err = e.Store.SetLanding(ctx, taskID, g.ids, store.LandMerged, into+" にマージしました"+e.afterMergeAndPush(ctx, g, into, to), "変更をマージしました："+into+" ← "+g.branch)
 		case errors.Is(err, errGone):
 			err = e.Store.SetLanding(ctx, taskID, g.ids, store.LandGone, errGone.Error(), "")
 		default:
@@ -361,9 +303,15 @@ func (e *Engine) afterMerge(ctx context.Context, g branchGroup, into string) str
 	return "。マージ後のコマンド（" + command + "）を実行しました"
 }
 
-// Land is the human asking for the task's finished work to be taken in.
+// Land is the human asking for the task's finished work to be taken in. Work that is not finished is not:
+// between two steps of a task its branch holds half of the change.
 func (e *Engine) Land(ctx context.Context, taskID string) error {
 	defer e.OnChange()
+	if n, err := e.Store.UnfinishedSteps(ctx, taskID); err != nil {
+		return err
+	} else if n > 0 {
+		return errors.New("このタスクはまだ作業の途中です。すべてのステップが終わってからマージしてください（終わると、設定に従って自動でマージされます）")
+	}
 	return e.landTask(ctx, taskID, true)
 }
 
@@ -453,10 +401,10 @@ const openBranchHint = "。変更はブランチに残っています。タス�
 // checkFailed starts the note of a work branch that failed its check before merging.
 const checkFailed = "マージ前の検査に失敗したため、マージしていません"
 
-// beforeMerge runs the environment's checks for this repository on a checkout of the work branch, before
-// it is taken in. landTask calls it as soon as the work is finished, not when the merge button is pressed.
+// beforeMerge runs the environment's checks for this repository on a checkout of result, the commit the
+// merge would make (the work together with what the target branch has by now), before the work is taken in. landTask calls it as soon as the work is finished, not when the merge button is pressed.
 // It returns "" when the work may go in (no check, or all passed), else why not; ran says there was a check.
-func (e *Engine) beforeMerge(ctx context.Context, g branchGroup) (string, bool) {
+func (e *Engine) beforeMerge(ctx context.Context, g branchGroup, result string) (string, bool) {
 	env, err := e.Store.GetEnvironment(ctx, g.envID)
 	if err != nil || e.WorkRoot == "" {
 		return "", false
@@ -476,7 +424,7 @@ func (e *Engine) beforeMerge(ctx context.Context, g branchGroup) (string, bool) 
 		return checkFailed + "（検査用のフォルダを用意できませんでした：" + err.Error() + "）", true
 	}
 	h.removeAll(ctx, wt)
-	if _, err := h.git(ctx, g.root, "worktree", "add", "--detach", wt, g.branch); err != nil {
+	if _, err := h.git(ctx, g.root, "worktree", "add", "--detach", wt, result); err != nil {
 		return checkFailed + "（検査用のフォルダを用意できませんでした：" + err.Error() + "）", true
 	}
 	defer func() {
@@ -623,13 +571,4 @@ func (e *Engine) afterMergeAndPush(ctx context.Context, g branchGroup, into, to 
 		return note + "。" + into + " の push はできませんでした（" + err.Error() + "）。マージはそのままです。手作業で push してください"
 	}
 	return note + "。" + into + " を origin に push しました"
-}
-
-// afterMergeUnlessStale is afterMergeAndPush, except that when some files of the checkout could not be updated
-// the command and the push are left out: they would work on files that are not the merged ones.
-func (e *Engine) afterMergeUnlessStale(ctx context.Context, g branchGroup, into, to string, stale []string) string {
-	if len(stale) > 0 {
-		return staleNote(stale) + "。ファイルが最新でないため、マージ後のコマンドと push は実行していません"
-	}
-	return e.afterMergeAndPush(ctx, g, into, to)
 }

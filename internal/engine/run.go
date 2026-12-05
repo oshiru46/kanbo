@@ -346,9 +346,16 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 		out.Result = strings.TrimSpace(st.Result)
 		if discard {
 			say("ユーザーが止めました。ここまでの変更を捨てます")
-			h.git(bg, wt, "reset", "--hard", before)
+			// Back to where the step began, not only this run of it: what it committed when it ran out of time
+			// and was started again is its work too.
+			began, left := stepBegan(bg, h, wt, before, st.ID)
+			h.git(bg, wt, "reset", "--hard", began)
 			h.git(bg, wt, "clean", "-fd", "--", ".", ":(exclude)"+scratchDir, ":(exclude).kanbo-step")
-			_, err := e.Store.FinishStep(bg, st.ID, store.StepFailed, out.Result, "ユーザーが止めました（このステップの変更は捨てました）")
+			why := "ユーザーが止めました（このステップの変更は捨てました）"
+			if left {
+				why = "ユーザーが止めました（今回の変更は捨てました。このステップが以前に途中まで記録したコミットは、作業用ブランチに残っています）"
+			}
+			_, err := e.Store.FinishStep(bg, st.ID, store.StepFailed, out.Result, why)
 			return err
 		}
 		say("ユーザーが止めました。ここまでの変更を残します")
@@ -462,4 +469,25 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 // asking, but only for requests the user wrote themselves: text from someone else could steer the changes.
 func needsApproval(env store.Environment, st store.Step, sources []store.Event) bool {
 	return !st.Approved && !(env.AutoRun && selfEntered(sources))
+}
+
+// stepBegan finds the commit the step started from: head, or below the commits the step itself made on top
+// of each other when it ran out of time and was started again (they name the step). left says that older
+// commits of the step are further down, under someone else's, where they cannot simply be dropped.
+func stepBegan(ctx context.Context, h host, wt, head, stepID string) (began string, left bool) {
+	mark := "Kanbo step " + stepID
+	began = head
+	for range maxStepResumes + 1 {
+		msg, err := h.git(ctx, wt, "log", "-1", "--format=%B", began)
+		if err != nil || !strings.Contains(msg, mark) {
+			break
+		}
+		parent, err := h.git(ctx, wt, "rev-parse", "--verify", "--quiet", began+"^")
+		if err != nil || parent == "" {
+			break
+		}
+		began = parent
+	}
+	older, _ := h.git(ctx, wt, "log", "-1", "--format=%H", "--fixed-strings", "--grep="+mark, began)
+	return began, older != ""
 }

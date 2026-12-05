@@ -147,13 +147,10 @@ func TestDueDateAndTodo(t *testing.T) {
 		t.Fatalf("wished date: %+v", got)
 	}
 
-	// Nothing was left for the human that time, so the task finished by itself. Only a to-do can be completed
-	// by hand; an instruction reopens the finished task, and work of the human's own makes it a to-do again.
-	if got := h.onlyTask().State; got != store.TaskDone {
-		t.Fatalf("state %q, want done", got)
-	}
-	if err := h.st.CompleteTask(ctx, task.ID); !errors.Is(err, store.ErrBadState) {
-		t.Fatalf("complete a finished task: %v", err)
+	// Nothing was left for the human that time, but the task has a date: it is not closed unseen, and stays
+	// a to-do for the human to complete. Work of the human's own keeps it one.
+	if got := h.onlyTask().State; got != store.TaskTodo {
+		t.Fatalf("state %q, want todo", got)
 	}
 	h.llm.replies = append(h.llm.replies, workDates("", in(5), "自分で申請するため", true))
 	rework("やはり自分で申請する")
@@ -254,5 +251,35 @@ func TestQuestionKeepsDateAndOffersAnswers(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(h.llm.calls[2].Input), &conv); err != nil || len(conv.Conversation) != 2 || conv.Conversation[1].Text != "済んでいる" {
 		t.Fatalf("conversation given to the secretary: %+v %v", conv, err)
+	}
+}
+
+// Triage and the secretary are told that pictures came with a message, though not shown them: a request
+// whose point is in a screenshot is not judged by its few words alone.
+func TestAttachedPicturesAreAnnounced(t *testing.T) {
+	h := newHarness(t, triageTask("表示の崩れを直す"), workOut("ok", "", ""))
+	ctx := context.Background()
+	ev := h.addSelf("ここがおかしい")
+	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89")
+	if err := h.st.AddEventImages(ctx, ev.ID, [][]byte{png, png}); err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	if len(h.llm.calls) != 2 {
+		t.Fatalf("calls: %d", len(h.llm.calls))
+	}
+	var triage struct {
+		Images int `json:"images"`
+	}
+	var work struct {
+		Sources []struct {
+			Images int `json:"images"`
+		} `json:"sources"`
+	}
+	if err := json.Unmarshal([]byte(h.llm.calls[0].Input), &triage); err != nil || triage.Images != 2 {
+		t.Errorf("triage was told of %d pictures (%v)", triage.Images, err)
+	}
+	if err := json.Unmarshal([]byte(h.llm.calls[1].Input), &work); err != nil || len(work.Sources) != 1 || work.Sources[0].Images != 2 {
+		t.Errorf("the secretary's sources: %+v (%v)", work.Sources, err)
 	}
 }

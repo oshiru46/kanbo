@@ -363,7 +363,7 @@ func (e *Engine) step(ctx context.Context, stepID string) error {
 	}{Today: e.today(), TaskTitle: d.Task.Title, Sources: []sourceInput{}, Conversation: []msg{}, Inputs: inputs}
 	in.Step.Title, in.Step.Instructions = st.Title, st.Instructions
 	for _, s := range d.Sources {
-		in.Sources = append(in.Sources, sourceInput{s.Channel, s.Sender, s.Body})
+		in.Sources = append(in.Sources, sourceInput{s.Channel, s.Sender, s.Body, len(s.Images)})
 	}
 	for _, m := range d.Messages {
 		in.Conversation = append(in.Conversation, msg{m.Who, m.Text})
@@ -499,12 +499,12 @@ func (e *Engine) answer(ctx context.Context, d store.TaskDetail, results []stepR
 		pt := pastTask{Title: p.Title, Messages: []sourceInput{}, Research: truncate(p.Research, maxPastText),
 			ApprovedReply: truncate(p.Reply, maxPastText), FinishedOn: time.UnixMilli(p.DoneAt).Format(time.DateOnly)}
 		for _, s := range p.Sources[:min(len(p.Sources), maxRelatedSources)] {
-			pt.Messages = append(pt.Messages, sourceInput{s.Channel, s.Sender, truncate(s.Body, maxRelatedText)})
+			pt.Messages = append(pt.Messages, sourceInput{s.Channel, s.Sender, truncate(s.Body, maxRelatedText), len(s.Images)})
 		}
 		in.PastTasks = append(in.PastTasks, pt)
 	}
 	for _, s := range d.Sources {
-		in.Sources = append(in.Sources, sourceInput{s.Channel, s.Sender, s.Body})
+		in.Sources = append(in.Sources, sourceInput{s.Channel, s.Sender, s.Body, len(s.Images)})
 	}
 	for _, m := range d.Messages {
 		in.Conversation = append(in.Conversation, msg{m.Who, m.Text})

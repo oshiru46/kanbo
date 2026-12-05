@@ -139,3 +139,30 @@ func TestNavAndActivityEndpoints(t *testing.T) {
 		t.Errorf("unknown project: %d", w.Code)
 	}
 }
+
+// An instruction longer than a candidate may be is still listed on its project, cut short there; the
+// request itself carries all of it.
+func TestLongProjectInstructionIsStillListed(t *testing.T) {
+	st, h := newTestServer(t)
+	ctx := context.Background()
+	p, err := st.SaveProject(ctx, store.Project{Name: "Kanbo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("あ", 6000) + "おわり"
+	w := do(h, "POST", "/api/projects/"+p.ID+"/instruct", `{"text":"`+long+`"}`, jsonCT)
+	if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"linked":true`) {
+		t.Fatalf("instruct: %d %s", w.Code, w.Body.String()[:min(200, w.Body.Len())])
+	}
+	events, err := st.ListEvents(ctx, 10)
+	if err != nil || len(events) != 1 || !strings.Contains(events[0].Body, long) {
+		t.Fatalf("the request must carry the whole text: %d events, %v", len(events), err)
+	}
+	got, _ := st.GetProject(ctx, p.ID)
+	if len(got.Candidates) != 1 || got.Candidates[0].State != store.CandidateStarted {
+		t.Fatalf("candidates: %d", len(got.Candidates))
+	}
+	if body := []rune(got.Candidates[0].Body); len(body) != store.MaxCandidateBody || !strings.HasSuffix(string(body), "…（以下略）") {
+		t.Errorf("listed text: %d characters", len(body))
+	}
+}

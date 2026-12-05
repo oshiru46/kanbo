@@ -225,38 +225,38 @@ func run(port, dbPath, triageAgent, workAgent, notice string) (restart bool, err
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 
-	select {
-	case err := <-serveErr:
-		return false, err
-	case <-ctx.Done():
-	case <-restartAsked:
-		// Work that is running is not cut off: the request usually comes from inside a step.
-		slog.Info("restart requested; waiting until no job is running")
-		// No new job is started meanwhile: with jobs coming one after the other there would be no moment
-		// without one, and the new build would never be put into service. The swap gives up after 60
-		// minutes; so does this, and Kanbo then goes on as it was.
-		eng.Drain(true)
-		deadline := time.Now().Add(55 * time.Minute)
-		idle := false
-		for !idle && ctx.Err() == nil && time.Now().Before(deadline) {
-			select {
-			case <-ctx.Done():
-			case <-time.After(time.Second):
-				n, err := st.RunningJobs(ctx)
-				idle = err == nil && n == 0
+	for waiting := true; waiting; {
+		select {
+		case err := <-serveErr:
+			return false, err
+		case <-ctx.Done():
+			waiting = false
+		case <-restartAsked:
+			// Work that is running is not cut off: the request usually comes from inside a step.
+			slog.Info("restart requested; waiting until no job is running")
+			// No new job is started meanwhile: with jobs coming one after the other there would be no moment
+			// without one, and the new build would never be put into service. The swap gives up after 60
+			// minutes; so does this, and Kanbo then goes on as it was, ready for the next request.
+			eng.Drain(true)
+			deadline := time.Now().Add(55 * time.Minute)
+			idle := false
+			for !idle && ctx.Err() == nil && time.Now().Before(deadline) {
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Second):
+					n, err := st.RunningJobs(ctx)
+					idle = err == nil && n == 0
+				}
 			}
-		}
-		if !idle && ctx.Err() == nil {
-			slog.Warn("restart given up: jobs kept running")
-			eng.Drain(false)
-			select {
-			case err := <-serveErr:
-				return false, err
-			case <-ctx.Done():
+			if !idle && ctx.Err() == nil {
+				slog.Warn("restart given up: jobs kept running")
+				eng.Drain(false)
+				continue
 			}
+			restart = ctx.Err() == nil
+			stop()
+			waiting = false
 		}
-		restart = ctx.Err() == nil
-		stop()
 	}
 	slog.Info("shutting down", "restart", restart)
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

@@ -70,14 +70,14 @@ type OpenBranch struct {
 
 // ListOpenBranches returns the work branches waiting for the human, oldest first, whatever state the task is
 // in (a task waiting for an answer or marked failed still has a branch the human must be able to settle).
-// Only a task with steps still to run is left out: its branch is taken in when those steps are done. The
-// exception is a branch whose merge was already tried and held back (land_note).
+// Only a task with steps still to run is left out: its work is not finished, and its branch is taken in
+// when those steps are done.
 func (s *Store) ListOpenBranches(ctx context.Context) ([]OpenBranch, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT s.task_id, t.title, s.branch, MIN(s.repo), MAX(s.land_note)
 		FROM steps s JOIN tasks t ON t.id=s.task_id
-		WHERE s.branch<>'' AND s.landed='' AND (s.land_note<>'' OR NOT EXISTS
-			(SELECT 1 FROM steps o WHERE o.task_id=s.task_id AND o.state IN (?,?,?)))
-		GROUP BY s.task_id, s.branch ORDER BY MIN(s.created_at)`, StepPending, StepQueued, StepRunning)
+		WHERE s.branch<>'' AND s.landed='' AND NOT EXISTS
+			(SELECT 1 FROM steps o WHERE o.task_id=s.task_id AND o.state IN (?,?,?,?))
+		GROUP BY s.task_id, s.branch ORDER BY MIN(s.created_at)`, StepPending, StepQueued, StepRunning, StepApproval)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +161,8 @@ func (s *Store) RestartTask(ctx context.Context, id, why string) error {
 	})
 }
 
-// SetChecked records the commit of the work branch that passed the checks before merging, so that taking the
+// SetChecked records what passed the checks before merging (the commit of the work branch and, after a
+// space, that of the branch it goes into), so that taking the
 // work in does not have to run them again.
 func (s *Store) SetChecked(ctx context.Context, stepIDs []string, head string) error {
 	if len(stepIDs) == 0 {
@@ -187,4 +188,12 @@ func (s *Store) CheckedHead(ctx context.Context, stepIDs []string) (string, erro
 	var head string
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(checked_head),'') FROM steps WHERE id IN (?`+strings.Repeat(",?", len(stepIDs)-1)+`)`, args...).Scan(&head)
 	return head, err
+}
+
+// UnfinishedSteps counts the task's steps that are still to run, running, or waiting to be allowed.
+func (s *Store) UnfinishedSteps(ctx context.Context, taskID string) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM steps WHERE task_id=? AND state IN (?,?,?,?)`,
+		taskID, StepPending, StepQueued, StepRunning, StepApproval).Scan(&n)
+	return n, err
 }

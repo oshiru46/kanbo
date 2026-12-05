@@ -120,10 +120,11 @@ func (s *Store) ExtendStepJob(ctx context.Context, stepID string, until time.Tim
 	return err
 }
 
-// RunningJobs counts the jobs being worked on right now.
+// RunningJobs counts the jobs being worked on right now. A job whose lease has run out is not: whoever
+// worked on it is gone (Kanbo was killed, say), and it only waits to be picked up again.
 func (s *Store) RunningJobs(ctx context.Context) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM jobs WHERE state='running'").Scan(&n)
+	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM jobs WHERE state='running' AND lease_until>?", nowMS()).Scan(&n)
 	return n, err
 }
 

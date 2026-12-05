@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -225,27 +226,40 @@ func (s *Server) instruct(w http.ResponseWriter, r *http.Request) {
 		}
 		ev, _ = s.Store.GetEvent(r.Context(), ev.ID)
 	}
-	// List it on the project, under a title of its own that no candidate has.
+	// List it on the project, under a title of its own that no candidate has. A candidate holds less text
+	// than an instruction may have: the listing is cut short, the secretary got all of it.
 	title := []rune(strings.Join(strings.Fields(in.Text), " "))
 	if len(title) > 100 {
 		title = title[:100]
 	}
-	for n := 1; n <= 50; n++ {
+	body := in.Text
+	const more = "…（以下略）"
+	if r := []rune(body); len(r) > store.MaxCandidateBody {
+		body = string(r[:store.MaxCandidateBody-len([]rune(more))]) + more
+	}
+	linked := false
+	for n := 1; n <= 50 && !linked; n++ {
 		t := string(title)
 		if n > 1 {
 			t = fmt.Sprintf("%s (%d)", t, n)
 		}
-		c, added, err := s.Store.AddCandidate(r.Context(), p.ID, t, in.Text)
+		c, added, err := s.Store.AddCandidate(r.Context(), p.ID, t, body)
 		if err != nil {
+			slog.Warn("list an instruction on its project", "project", p.ID, "event", ev.ID, "err", err)
 			break
 		}
-		if added {
-			_ = s.Store.StartCandidate(r.Context(), c.ID, ev.ID, "")
+		if !added {
+			continue
+		}
+		if err := s.Store.StartCandidate(r.Context(), c.ID, ev.ID, ""); err != nil {
+			slog.Warn("tie an instruction to its project", "project", p.ID, "event", ev.ID, "err", err)
 			break
 		}
+		linked = true
 	}
 	s.changed()
-	writeJSON(w, http.StatusCreated, map[string]any{"event": ev})
+	// The request is on its way either way; linked says whether the project's screen will show it.
+	writeJSON(w, http.StatusCreated, map[string]any{"event": ev, "linked": linked})
 }
 
 // projectInstruction writes the request that an instruction in a project's screen becomes: the project's
