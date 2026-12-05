@@ -102,6 +102,8 @@ p.muted{margin:0 0 10px}
 .tabs{display:flex;gap:4px;padding:8px 18px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .tabs button{border-radius:7px 7px 0 0;border-bottom:0;background:transparent}
 .tabs button.on{background:var(--panel);border-color:var(--accent);font-weight:700}
+.tabs .n{display:inline-block;min-width:17px;height:17px;margin-left:6px;border-radius:9px;background:var(--warn);color:var(--bg);font-size:10px;font-weight:700;line-height:17px;text-align:center;padding:0 4px;vertical-align:1px}
+.tabs .n.plain{background:transparent;color:var(--muted);border:1px solid var(--line);line-height:15px}
 #projects{flex:1;min-height:0;overflow:auto}
 .pscreen{padding:14px 18px;max-width:1300px}
 .phead{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
@@ -147,6 +149,7 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
     <small>Kanbo はログイン情報を保存しません。各 CLI に、このPCのユーザーでログインしてある状態をそのまま使います。</small>
   </div>
 </section>
+<div id="taskTabs" class="tabs" hidden></div>
 <div class="shell" id="shell">
   <section class="pane">
     <h2>秘書に渡す</h2>
@@ -163,7 +166,7 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
       <button class="primary" type="submit">渡す</button>
       <small>秘書がウェブ検索を使うのは「自分の依頼」のときだけです。人から届いた文面を貼るときは、届いた経路と送ってきた人を指定してください。</small>
     </form>
-    <h2>受信</h2>
+    <h2 id="inboxHead">受信</h2>
     <div id="events"></div>
   </section>
   <section class="pane">
@@ -273,7 +276,7 @@ function renderMeta() {
   $('#agent').value = keep;
 }
 async function loadMeta() { meta = await api('GET', '/api/agents'); renderMeta(); renderedKey = ''; }
-// The address says what is shown: a task id, or graph, settings/<tab>, project/<id>.
+// The address says what is shown: a task id, or inbox / attention (a tab of the tasks, no task chosen), graph, settings/<tab>, project/<id>.
 const hashView = (() => {
   const h = decodeURIComponent(location.hash.slice(1));
   if (h === 'graph') return { view: 'graph' };
@@ -281,6 +284,7 @@ const hashView = (() => {
   if (h === 'settings' || h.startsWith('settings/')) return { view: 'settings', tab: h.split('/')[1] || 'agent' };
   if (h === 'projects') return { view: 'project', project: '' };
   if (h.startsWith('project/')) return { view: 'project', project: h.slice(8) };
+  if (h === 'inbox' || h === 'attention') return { view: 'tasks', task: null, filter: h };
   return { view: 'tasks', task: h || null };
 })();
 let selected = hashView.task || null;   // selected task id, kept in the URL
@@ -327,6 +331,7 @@ function renderLists() {
   // Unfinished tasks whose date is within a week come first, soonest first: this is the reminder.
   const shown = taskFilter === 'attention' ? state.tasks.filter(t => NEEDS_ME.includes(t.state)) : state.tasks;
   document.querySelector('#shell .pane:nth-child(2) h2').textContent = taskFilter === 'attention' ? 'タスク（要対応だけ）' : 'タスク';
+  renderTaskTabs();
   const soon = shown.filter(t => t.state !== 'done' && t.due && daysUntil(t.due) <= SOON_DAYS).sort(byDue);
   const rest = shown.filter(t => !soon.includes(t)).sort((a, b) => (order[a.state] - order[b.state]) || byDue(a, b) || (b.created_at - a.created_at));
   // Steps that would change files and wait for a go-ahead come before everything else.
@@ -652,9 +657,10 @@ function showView(next, arg) {
   view = next;
   if (next === 'project' && arg !== undefined) curProject = arg;
   if (next === 'settings' && arg) setTab = arg;
-  if (next === 'tasks') taskFilter = arg === 'attention' ? 'attention' : 'all';
-  railSel = next === 'tasks' ? (arg === 'attention' ? 'g:attention' : arg === 'inbox' ? 'g:inbox' : 'g:tasks') : next === 'graph' ? 'g:processing' : next === 'settings' ? 'set' : 'p:' + curProject;
+  if (next === 'tasks') taskFilter = arg === 'attention' || arg === 'inbox' ? arg : 'all';
+  railSel = next === 'tasks' ? 'g:tasks' : next === 'graph' ? 'g:processing' : next === 'settings' ? 'set' : 'p:' + curProject;
   $('#shell').hidden = view !== 'tasks';
+  $('#taskTabs').hidden = view !== 'tasks';
   $('#graph').hidden = view !== 'graph';
   $('#projects').hidden = view !== 'project';
   $('#setTabs').hidden = view !== 'settings';
@@ -662,7 +668,7 @@ function showView(next, arg) {
   $('#envs').hidden = !(view === 'settings' && setTab === 'envs');
   $('#memory').hidden = !(view === 'settings' && setTab === 'memory');
   for (const b of $('#setTabs').children) b.classList.toggle('on', b.dataset.settab === setTab);
-  history.replaceState(null, '', view === 'tasks' ? '#' + encodeURIComponent(selected || '') : view === 'graph' ? '#graph' : view === 'settings' ? '#settings/' + setTab : '#project/' + encodeURIComponent(curProject));
+  history.replaceState(null, '', view === 'tasks' ? '#' + encodeURIComponent(selected || (taskFilter === 'all' ? '' : taskFilter)) : view === 'graph' ? '#graph' : view === 'settings' ? '#settings/' + setTab : '#project/' + encodeURIComponent(curProject));
   setWhere();
   renderRail();
   if (view === 'tasks') renderLists();
@@ -670,6 +676,25 @@ function showView(next, arg) {
   (view === 'settings' ? (setTab === 'envs' ? loadEnvs() : setTab === 'memory' ? loadMemory() : loadMeta()) : view === 'project' ? loadProjects() : refresh()).catch(showError);
 }
 $('#setTabs').addEventListener('click', e => { const b = e.target.closest('[data-settab]'); if (b) showView('settings', b.dataset.settab); });
+// The inbox, what needs the user and all tasks are one screen: tabs choose which of them it shows.
+const TASK_TABS = [['inbox', '受信箱'], ['attention', '要対応'], ['all', '全タスク']];
+function taskCounts() {
+  const tasks = state.tasks || [];
+  return {
+    inbox: (state.events || []).filter(e => e.state === 'received' || e.state === 'error').length,
+    attention: tasks.filter(t => NEEDS_ME.includes(t.state)).length + (state.waiting_steps || []).length,
+    all: tasks.length,
+  };
+}
+function renderTaskTabs() {
+  const n = taskCounts();
+  $('#taskTabs').innerHTML = TASK_TABS.map(([id, label]) => `<button data-tasktab="${id}" class="${taskFilter === id ? 'on' : ''}">${label}${n[id] ? `<span class="n ${id === 'all' ? 'plain' : ''}">${n[id]}</span>` : ''}</button>`).join('');
+}
+function showTaskTab(id) {
+  showView('tasks', id);
+  if (id === 'inbox') $('#inboxHead').scrollIntoView({ block: 'start' });
+}
+$('#taskTabs').addEventListener('click', e => { const b = e.target.closest('[data-tasktab]'); if (b) showTaskTab(b.dataset.tasktab); });
 // ---- what the secretary remembers ----
 // A change elsewhere must not wipe out a correction that is being typed.
 const loadMemoryUnlessEditing = () => document.activeElement && document.activeElement.closest('#memoryList') ? null : loadMemory();
@@ -692,12 +717,12 @@ $('#memoryForm').addEventListener('submit', e => {
 
 
 // ---- the left rail: projects and the items outside them, in one column, in the order the user keeps ----
-const GLOBAL_ITEMS = { 'g:inbox': ['📥', '受信箱'], 'g:attention': ['❗', '要対応'], 'g:tasks': ['☑', '全タスク'], 'g:processing': ['⚡', 'AIの処理状況（全体）'] };
+const GLOBAL_ITEMS = { 'g:tasks': ['☑', 'タスク（受信箱・要対応・全タスク）'],'g:processing': ['⚡', 'AIの処理状況（全体）'] };
 let navData = { items: [], kinds: [] }, railSel = 'g:tasks', dragNav = null;
 function railBadges(id) {
   const tasks = state.tasks || [];
-  if (id === 'g:inbox') { const n = (state.events || []).filter(e => e.state === 'received' || e.state === 'error').length; return n ? `<span class="badge">${n}</span>` : ''; }
-  if (id === 'g:attention') { const n = tasks.filter(t => NEEDS_ME.includes(t.state)).length + (state.waiting_steps || []).length; return n ? `<span class="badge">${n}</span>` : ''; }
+  // What needs the user, bottom right; what arrived and is not sorted yet, bottom left.
+  if (id === 'g:tasks') { const n = taskCounts(); return (n.attention ? `<span class="badge" title="要対応">${n.attention}</span>` : '') + (n.inbox ? `<span class="badge run" title="受信箱">${n.inbox}</span>` : ''); }
   if (id === 'g:processing') { const r = tasks.filter(t => t.state === 'running').length, f = tasks.filter(t => t.state === 'failed').length; return (f ? `<span class="badge bad">${f}</span>` : '') + (r ? `<span class="badge run">${r}</span>` : ''); }
   if (id.startsWith('p:')) { const p = projectData.projects.find(p => p.id === id.slice(2)); const n = p ? p.candidates.filter(c => NEEDS_ME.includes(c.task_state)).length : 0; return n ? `<span class="badge">${n}</span>` : ''; }
   return '';
@@ -723,8 +748,7 @@ $('#rail').addEventListener('click', e => {
   const id = b.dataset.nav;
   if (id.startsWith('p:')) return showView('project', id.slice(2));
   if (id === 'g:processing') return showView('graph');
-  showView('tasks', id === 'g:attention' ? 'attention' : id === 'g:inbox' ? 'inbox' : '');
-  if (id === 'g:inbox') $('#events').scrollIntoView({ block: 'start' });
+  showTaskTab(taskFilter);   // the tab last looked at
 });
 $('#rail').addEventListener('dragstart', e => {
   const b = e.target.closest('[data-nav]');
@@ -1476,7 +1500,7 @@ window.addEventListener('unhandledrejection', e => showError(e.reason instanceof
 // Dates move even when nothing else changes: look again every ten minutes.
 setInterval(() => refresh().catch(showError), 10 * 60 * 1000);
 
-loadMeta().then(() => showView(view)).catch(showError);
+loadMeta().then(() => showView(view, view === 'tasks' ? hashView.filter : undefined)).catch(showError);
 
 const es = new EventSource('/api/stream');
 es.addEventListener('changed', () => refresh().catch(showError));

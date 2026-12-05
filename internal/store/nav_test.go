@@ -46,16 +46,16 @@ func TestNavOrder(t *testing.T) {
 		}
 		return out
 	}
-	if got, want := ids(), []string{NavInbox, NavAttn, NavTasks, NavProcess, NavProject + a.ID, NavProject + b.ID}; !reflect.DeepEqual(got, want) {
+	if got, want := ids(), []string{NavTasks, NavProcess, NavProject + a.ID, NavProject + b.ID}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("default: %v", got)
 	}
-	if _, err := st.SaveNavOrder(ctx, []string{NavProject + b.ID, NavInbox, "p:nothing"}); !errors.Is(err, ErrBadInput) {
+	if _, err := st.SaveNavOrder(ctx, []string{NavProject + b.ID, NavTasks, "p:nothing"}); !errors.Is(err, ErrBadInput) {
 		t.Errorf("unknown item: %v", err)
 	}
 	if _, err := st.SaveNavOrder(ctx, []string{NavProject + b.ID, NavProcess, NavProject + b.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := ids(), []string{NavProject + b.ID, NavProcess, NavInbox, NavAttn, NavTasks, NavProject + a.ID}; !reflect.DeepEqual(got, want) {
+	if got, want := ids(), []string{NavProject + b.ID, NavProcess, NavTasks, NavProject + a.ID}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("saved: %v", got)
 	}
 	// A new project comes last; a deleted one is gone.
@@ -66,8 +66,28 @@ func TestNavOrder(t *testing.T) {
 	if err := st.DeleteProject(ctx, b.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := ids(), []string{NavProcess, NavInbox, NavAttn, NavTasks, NavProject + a.ID, NavProject + c.ID}; !reflect.DeepEqual(got, want) {
+	if got, want := ids(), []string{NavProcess, NavTasks, NavProject + a.ID, NavProject + c.ID}; !reflect.DeepEqual(got, want) {
 		t.Errorf("after delete: %v", got)
+	}
+	// An order saved when the inbox and what needs the user had icons of their own: the tasks stand where
+	// the first of the three stood, once.
+	if _, err := st.db.ExecContext(ctx, `DELETE FROM nav_order`); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"g:attention", NavProject + a.ID, "g:inbox", NavProcess, NavTasks} {
+		if _, err := st.db.ExecContext(ctx, `INSERT INTO nav_order(item,position) VALUES(?,?)`, id, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := ids(), []string{NavTasks, NavProject + a.ID, NavProcess, NavProject + c.ID}; !reflect.DeepEqual(got, want) {
+		t.Errorf("old order: %v", got)
+	}
+	// A page loaded before then still sends the old ids.
+	if _, err := st.SaveNavOrder(ctx, []string{NavProcess, "g:inbox", "g:attention", NavTasks}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := ids(), []string{NavProcess, NavTasks, NavProject + a.ID, NavProject + c.ID}; !reflect.DeepEqual(got, want) {
+		t.Errorf("old ids saved: %v", got)
 	}
 }
 

@@ -119,7 +119,7 @@ func TestNavAndActivityEndpoints(t *testing.T) {
 	}
 
 	w = do(h, "GET", "/api/nav", "", nil)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"id":"p:`+pid+`"`) || !strings.Contains(w.Body.String(), `"id":"g:inbox"`) {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"id":"p:`+pid+`"`) || !strings.Contains(w.Body.String(), `"id":"g:tasks"`) || strings.Contains(w.Body.String(), `"id":"g:inbox"`) {
 		t.Fatalf("nav: %d %s", w.Code, w.Body.String())
 	}
 	if w := do(h, "PUT", "/api/nav/order", `{"items":["p:`+pid+`","g:tasks"]}`, jsonCT); w.Code != http.StatusOK || !strings.HasPrefix(w.Body.String(), `{"items":[{"id":"p:`+pid+`"`) {

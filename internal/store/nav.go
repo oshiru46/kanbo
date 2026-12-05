@@ -65,13 +65,22 @@ func validProjectKind(id string) bool {
 // any project. Settings are not listed: they stay at the foot of the column.
 const (
 	NavProject = "p:"
-	NavInbox   = "g:inbox"      // requests not sorted into a task yet
-	NavTasks   = "g:tasks"      // all tasks
-	NavAttn    = "g:attention"  // what needs the user, whichever project
+	NavTasks   = "g:tasks"      // the tasks: the inbox, what needs the user and all tasks are its tabs
 	NavProcess = "g:processing" // the AI's work on everything
 )
 
-var globalNav = []string{NavInbox, NavAttn, NavTasks, NavProcess}
+var globalNav = []string{NavTasks, NavProcess}
+
+// The inbox and what needs the user had icons of their own before they became tabs of the tasks. An order
+// saved then still names them: each stands for the tasks, which take the place of the first of the three.
+var navMerged = map[string]string{"g:inbox": NavTasks, "g:attention": NavTasks}
+
+func navID(id string) string {
+	if to, ok := navMerged[id]; ok {
+		return to
+	}
+	return id
+}
 
 // NavItem is one icon of the left-hand column.
 type NavItem struct {
@@ -129,7 +138,7 @@ func navOrder(ctx context.Context, q querier) ([]NavItem, error) {
 			rows.Close()
 			return nil, err
 		}
-		saved = append(saved, it)
+		saved = append(saved, navID(it))
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -161,7 +170,7 @@ func (s *Store) SaveNavOrder(ctx context.Context, items []string) ([]NavItem, er
 		var order []string
 		seen := map[string]bool{}
 		for _, id := range items {
-			id = strings.TrimSpace(id)
+			id = navID(strings.TrimSpace(id)) // a page loaded before the icons were merged still sends the old ones
 			if !exists[id] {
 				return fmt.Errorf("%w: unknown item %q", ErrBadInput, id)
 			}
