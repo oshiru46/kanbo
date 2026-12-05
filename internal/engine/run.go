@@ -221,6 +221,24 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 		return fail("コミットに使う名前とメールが git に設定されていません。" + where + "git config --global user.name と user.email を設定してください")
 	}
 
+	// A step that settles a conflict starts from the merge of the branch the work goes into. What fits by
+	// itself is done here; what does not is left in the files for the agent.
+	var conflict *mergeConflict
+	resolving, mergedAt := st.Action == store.ActionResolve, ""
+	if resolving {
+		base, baseAt, files, err := startMerge(ctx, h, t.root, wt, branch)
+		if err != nil {
+			return fail(err.Error())
+		}
+		if len(files) == 0 {
+			say("取り込み先の " + base + " を合流させました。衝突はありませんでした")
+			_, err := e.Store.FinishStep(bg, st.ID, store.StepDone, "取り込み先の "+base+" を作業用ブランチ "+branch+" に合流させました。衝突はなく、解消するものはありませんでした。", "")
+			return err
+		}
+		conflict, mergedAt = &mergeConflict{base, files}, baseAt
+		say("取り込み先の " + base + " を合流させました。衝突しているファイル：" + strings.Join(files, "、"))
+	}
+
 	if ops, err = e.runOps(ctx, h, wt, ops, say); err != nil {
 		return err
 	}
@@ -246,6 +264,10 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	in["answers"], in["may_ask"], in["interrupted"] = answersIn(qs), len(qs) < maxStepQuestions, resumes > 0
 	if len(qs) > 0 || resumes > 0 {
 		in["progress_so_far"] = st.Result
+	}
+	if conflict != nil {
+		// A merge is under way in the folder: it is finished or given up in this one go.
+		in["merge_conflict"], in["may_ask"], in["may_request_commands"] = conflict, false, false
 	}
 	in["task_notes"], in["repository_guide"], in["can_use_web"] = notes, e.guide(ctx, t, wt), t.env.AllowWeb
 	in["scratch_dir"], in["browser"] = scratch, nil
@@ -280,6 +302,34 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	h.removeAll(bg, scratch)
 	// Never commit the folders the agent and Kanbo pass things through.
 	stage := []string{"add", "-A", "--", ".", ":(exclude)" + scratchDir, ":(exclude).kanbo-step"}
+	if resolving {
+		// A merge that was not settled is given up as a whole: half of one must never be committed.
+		why := ""
+		asked, _ := stop.requested()
+		switch {
+		case err != nil && asked:
+			why = "ユーザーが止めました"
+		case err != nil && timedOut && ctx.Err() == nil:
+			why = "制限時間（" + minutes + "分）のうちに終わりませんでした"
+		case err != nil:
+			return err
+		case !out.Succeeded:
+			if why = strings.TrimSpace(out.FailureReason); why == "" {
+				why = "衝突を解消できませんでした"
+			}
+		default:
+			if left := markersLeft(bg, h, wt, conflict.Files); len(left) > 0 {
+				why = "衝突の印（<<<<<<< など）が残っています：" + strings.Join(left, "、")
+			}
+		}
+		if why != "" {
+			say("衝突を解消できなかったので、合流を取り消します")
+			h.git(bg, wt, "merge", "--abort")
+			_, err := e.Store.FinishStep(bg, st.ID, store.StepFailed, strings.TrimSpace(out.Result), why+"（合流は取り消しました。作業用ブランチは元のままです）")
+			return err
+		}
+		out.Commands, out.Question = nil, ""
+	}
 	if asked, discard := stop.requested(); err != nil && asked {
 		// The human stopped the step. The work so far is thrown away, or committed below like any other work.
 		out.Commands, out.Question, out.Succeeded = nil, "", false
@@ -325,8 +375,13 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 		keep = true
 		return fail("変更を記録できませんでした（" + err.Error() + "）。変更は " + kept() + " に残しています")
 	}
-	if staged, _ := h.git(bg, wt, "diff", "--cached", "--name-only"); staged != "" {
-		if _, err := h.git(bg, wt, "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", st.Title+"\n\nKanbo step "+st.ID); err != nil {
+	// A merge is committed even when settling it changed nothing against the work branch.
+	if staged, _ := h.git(bg, wt, "diff", "--cached", "--name-only"); staged != "" || resolving {
+		title := st.Title
+		if resolving {
+			title = conflict.Into + " を合流し、衝突を解消"
+		}
+		if _, err := h.git(bg, wt, "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", title+"\n\nKanbo step "+st.ID); err != nil {
 			keep = true
 			return fail("変更をコミットできませんでした（" + err.Error() + "）。変更は " + kept() + " に残しています")
 		}
@@ -337,6 +392,9 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 		if parent, err := h.git(bg, wt, "rev-parse", log[strings.LastIndexByte(log, '\n')+1:]+"^"); err == nil {
 			first = parent
 		}
+	}
+	if resolving {
+		first = mergedAt // what the work branch now adds to the branch it goes into
 	}
 	if after, _ := h.git(bg, wt, "rev-parse", "HEAD"); after != first {
 		stat, _ := h.git(bg, wt, "diff", "--stat", first, after)

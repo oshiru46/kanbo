@@ -298,3 +298,57 @@ func TestRevertAMergeCommit(t *testing.T) {
 		t.Errorf("the user's own change must stay: %v", err)
 	}
 }
+
+// Uncommitted changes to a file the work also changed do not block taking the work in: they are put aside
+// and put back on top, still uncommitted. When both changed the same lines, nothing at all is touched.
+func TestTakingInAroundUncommittedChanges(t *testing.T) {
+	ctx := context.Background()
+	const text = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n"
+	setup := func(local string) (repo, head string) {
+		repo = newRepo(t)
+		commitFile(t, repo, "a.txt", text)
+		base := mustGit(t, repo, "symbolic-ref", "--short", "HEAD")
+		mustGit(t, repo, "checkout", "-q", "-b", "kanbo/work")
+		commitFile(t, repo, "a.txt", strings.Replace(text, "one", "ONE", 1))
+		mustGit(t, repo, "checkout", "-q", base)
+		mustGit(t, repo, "config", "branch.kanbo/work."+baseKey, base)
+		if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte(local), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return repo, mustGit(t, repo, "rev-parse", "HEAD")
+	}
+	read := func(repo string) string {
+		got, err := os.ReadFile(filepath.Join(repo, "a.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(got)
+	}
+
+	// Another part of the file: the work comes in and the change stays, uncommitted.
+	repo, head := setup(strings.Replace(text, "seven", "SEVEN", 1))
+	if _, from, to, err := merge(ctx, host{}, repo, "kanbo/work", false); err != nil || from != head || to == head {
+		t.Fatalf("merge: %v (%s..%s)", err, from, to)
+	}
+	if got := read(repo); got != "ONE\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n" {
+		t.Errorf("file: %q", got)
+	}
+	if st := mustGit(t, repo, "status", "--porcelain"); st != "M a.txt" || mustGit(t, repo, "stash", "list") != "" || hasBranch(ctx, host{}, repo, "kanbo/work") {
+		t.Errorf("status %q, stash %q", st, mustGit(t, repo, "stash", "list"))
+	}
+	if got := mustGit(t, repo, "show", "HEAD:a.txt"); !strings.HasPrefix(got, "ONE\n") || !strings.HasSuffix(got, "seven") {
+		t.Errorf("the change must not be committed: %q", got)
+	}
+
+	// The same line: refused, and the repository is exactly as it was.
+	local := strings.Replace(text, "one", "uno", 1)
+	repo, head = setup(local)
+	_, _, _, err := merge(ctx, host{}, repo, "kanbo/work", false)
+	if err == nil || !strings.Contains(err.Error(), "同じ箇所") || !strings.Contains(err.Error(), "a.txt") || strings.Contains(err.Error(), "stash") {
+		t.Fatalf("merge: %v", err)
+	}
+	if got := read(repo); got != local || mustGit(t, repo, "rev-parse", "HEAD") != head || mustGit(t, repo, "stash", "list") != "" ||
+		mustGit(t, repo, "status", "--porcelain") != "M a.txt" || !hasBranch(ctx, host{}, repo, "kanbo/work") {
+		t.Errorf("file %q, status %q, stash %q", got, mustGit(t, repo, "status", "--porcelain"), mustGit(t, repo, "stash", "list"))
+	}
+}

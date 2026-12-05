@@ -13,22 +13,23 @@ Set-Location (Split-Path $PSScriptRoot -Parent)
 New-Item -ItemType Directory -Force bin | Out-Null
 $log = Join-Path (Get-Location) 'bin\redeploy.log'
 function Log($m) { Add-Content -Path $log -Encoding UTF8 -Value ("{0} [build] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) }
-function Fail($m, $code) { Log $m; Remove-Item -ErrorAction SilentlyContinue bin\kanbo.next.exe; Write-Output $m; exit $code }
+# Each run builds to a file of its own, so two runs close together do not take each other's build away.
+$nextRel = "bin\kanbo.next.$PID.exe"
+function Fail($m, $code) { Log $m; Remove-Item -ErrorAction SilentlyContinue $nextRel; Write-Output $m; exit $code }
 
 Log "start"
-Remove-Item -ErrorAction SilentlyContinue bin\kanbo.next.exe
 go vet ./...
 if ($LASTEXITCODE) { Fail "go vet failed" $LASTEXITCODE }
 go test ./...
 if ($LASTEXITCODE) { Fail "go test failed" $LASTEXITCODE }
-go build -o bin\kanbo.next.exe ./cmd/kanbo
+go build -o $nextRel ./cmd/kanbo
 if ($LASTEXITCODE) { Fail "go build failed" $LASTEXITCODE }
-$version = (& bin\kanbo.next.exe -version | Select-Object -First 1)
+$version = (& $nextRel -version | Select-Object -First 1)
 if ($LASTEXITCODE -or -not $version) { Fail "the new build does not run" 1 }
 Log "built $version"
 
 $swap = Join-Path $PSScriptRoot 'redeploy-swap.ps1'
-$next = Join-Path (Get-Location) 'bin\kanbo.next.exe'
+$next = Join-Path (Get-Location) $nextRel
 $url = if ($env:KANBO_URL) { $env:KANBO_URL } else { '' }
 # Quoted for the command line of the new process; none of these contain a quote.
 $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$swap`"", '-Next', "`"$next`"", '-Version', "`"$version`"", '-Url', "`"$url`"", '-Log', "`"$log`"", '-Root', "`"$(Get-Location)`"")

@@ -177,6 +177,8 @@ type Branches interface {
 	Land(ctx context.Context, taskID string) error
 	Discard(ctx context.Context, taskID string) error
 	Revert(ctx context.Context, taskID string) error
+	// Resolve has an agent settle the conflict that keeps the work from being taken in, then takes it in.
+	Resolve(ctx context.Context, taskID string) error
 }
 
 // settleBranch is the human deciding about work that was not taken in by itself: merge it, or delete it.
@@ -187,13 +189,16 @@ func (s *Server) settleBranch(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if s.Branches == nil || (in.Action != "merge" && in.Action != "discard" && in.Action != "revert") {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "action must be merge, discard or revert"})
+	if s.Branches == nil || (in.Action != "merge" && in.Action != "discard" && in.Action != "revert" && in.Action != "resolve") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "action must be merge, discard, revert or resolve"})
 		return
 	}
 	do := s.Branches.Land
 	if in.Action == "revert" {
 		do = s.Branches.Revert
+	}
+	if in.Action == "resolve" {
+		do = s.Branches.Resolve
 	}
 	if in.Action == "discard" {
 		do = s.Branches.Discard

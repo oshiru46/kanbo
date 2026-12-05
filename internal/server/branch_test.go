@@ -29,6 +29,11 @@ func (f *fakeBranches) Discard(_ context.Context, id string) error {
 	return f.err
 }
 
+func (f *fakeBranches) Resolve(_ context.Context, id string) error {
+	f.calls = append(f.calls, "resolve "+id)
+	return f.err
+}
+
 // The human settles a work branch by task; a refusal comes back with its reason.
 func TestSettleBranch(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
@@ -48,7 +53,10 @@ func TestSettleBranch(t *testing.T) {
 	if w := do(h, "POST", "/api/tasks/task_1/branch", `{"action":"push"}`, jsonCT); w.Code != http.StatusBadRequest {
 		t.Errorf("unknown action: %d, want 400", w.Code)
 	}
-	if got := strings.Join(fb.calls, ", "); got != "merge task_1, discard task_1" {
+	if w := do(h, "POST", "/api/tasks/task_1/branch", `{"action":"resolve"}`, jsonCT); w.Code != http.StatusOK {
+		t.Fatalf("resolve: %d %s", w.Code, w.Body.String())
+	}
+	if got := strings.Join(fb.calls, ", "); got != "merge task_1, discard task_1, resolve task_1" {
 		t.Errorf("calls: %s", got)
 	}
 	fb.err = errors.New("元のブランチの変更と衝突しました：a.go")

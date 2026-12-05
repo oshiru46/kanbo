@@ -49,6 +49,9 @@ const (
 	ActionCheck  = "check"  // look whether the environment is fit to run steps
 	ActionHost   = "host"   // run commands in the environment, outside any repository
 	ActionConfig = "config" // change the settings of the environment, once the human allowed it
+	// ActionResolve is a coding step that settles a conflict: the branch the work started from is merged
+	// into the work branch first, and the agent makes the two fit.
+	ActionResolve = "resolve"
 )
 
 type Dep struct {

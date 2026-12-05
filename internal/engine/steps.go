@@ -388,10 +388,11 @@ func (e *Engine) step(ctx context.Context, stepID string) error {
 		}
 		notRun = "\n\n（コマンドは実行していません。文章での案です。理由：" + why + "）"
 	}
-	if st.Action == "" && st.Category == store.CategoryCoding && st.Repo != "" {
+	if (st.Action == "" || st.Action == store.ActionResolve) && st.Category == store.CategoryCoding && st.Repo != "" {
 		t, why := e.target(ctx, st.Repo, st.EnvID, st.Agent)
 		if why == "" {
-			if needsApproval(t.env, st, d.Sources) {
+			// Settling a conflict is something the human asked for on the screen: it does not wait again.
+			if st.Action != store.ActionResolve && needsApproval(t.env, st, d.Sources) {
 				return e.Store.HoldStep(ctx, st.ID)
 			}
 			in.CanRunCommands = t.env.AllowShell

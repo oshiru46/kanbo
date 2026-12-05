@@ -140,3 +140,20 @@ func (s *Store) MergedRanges(ctx context.Context, taskID string) ([]MergedRange,
 	}
 	return out, rows.Err()
 }
+
+// RestartTask puts a task the secretary had finished with back to work, for a round Kanbo plans itself
+// (no question goes to the secretary first). why is written to the task's history.
+func (s *Store) RestartTask(ctx context.Context, id, why string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := transition(ctx, tx, id, TaskTriaged); err != nil {
+			return err
+		}
+		if _, err := transition(ctx, tx, id, TaskRunning); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET question='', question_options='' WHERE id=?`, id); err != nil {
+			return err
+		}
+		return logActivity(ctx, tx, "task_requeued", id, why, nowMS())
+	})
+}

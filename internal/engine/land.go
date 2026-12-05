@@ -74,25 +74,12 @@ func merge(ctx context.Context, h host, root, branch string, manual bool) (into,
 			}
 			return "", "", "", errors.New("リポジトリは今 " + at + " を開いていて、取り込み先の " + base + " には別の変更が入っています。" + base + " に切り替えてから取り込んでください")
 		}
-	} else if _, err := h.gitAll(ctx, root, "merge", "--ff-only", branch); err != nil {
-		// Both sides moved: a merge commit is needed. Like the work commits it is not signed and runs no hooks.
-		out, err := h.gitAll(ctx, root, "-c", "commit.gpgsign=false", "merge", "--no-ff", "--no-verify", "--no-edit", branch)
-		if err != nil {
-			conflicts, _ := h.git(ctx, root, "diff", "--name-only", "--diff-filter=U")
-			if _, e := h.git(ctx, root, "rev-parse", "--verify", "--quiet", "MERGE_HEAD"); e == nil {
-				h.git(ctx, root, "merge", "--abort")
-			}
-			switch {
-			case conflicts != "":
-				return "", "", "", errors.New("元のブランチの変更と衝突しました：" + strings.Join(strings.Fields(conflicts), "、"))
-			case strings.Contains(out, "would be overwritten"):
-				return "", "", "", errors.New("リポジトリに、取り込む変更と重なる未コミットの変更があります")
-			}
-			if i := strings.LastIndexByte(out, '\n'); i >= 0 {
-				out = out[i+1:]
-			}
-			return "", "", "", errors.New("git merge に失敗しました（" + out + "）")
+	} else if err := mergeHere(ctx, h, root, branch); errors.Is(err, errLocalChanges) {
+		if err := mergeAroundLocalChanges(ctx, h, root, branch, from); err != nil {
+			return "", "", "", err
 		}
+	} else if err != nil {
+		return "", "", "", err
 	}
 	to, _ = h.git(ctx, root, "rev-parse", "refs/heads/"+base)
 	if to == from {
@@ -100,6 +87,80 @@ func merge(ctx context.Context, h host, root, branch string, manual bool) (into,
 	}
 	h.git(ctx, root, "branch", "-D", branch) // a leftover branch would be harmless
 	return base, from, to, nil
+}
+
+var (
+	// errLocalChanges: files the human changed without committing are in the way of the merge.
+	errLocalChanges = errors.New("リポジトリに、取り込む変更と重なる未コミットの変更があります")
+	// errUntracked: files git does not know yet are where the merge would put files of its own.
+	errUntracked = errors.New("リポジトリに、取り込む変更と同じ名前の未コミットのファイル（まだ git に入っていないもの）があります。そのファイルを移すか消してから取り込んでください")
+)
+
+// mergeHere merges the branch into what is checked out. On failure the repository is as it was.
+func mergeHere(ctx context.Context, h host, root, branch string) error {
+	if _, err := h.gitAll(ctx, root, "merge", "--ff-only", branch); err == nil {
+		return nil
+	}
+	// Both sides moved: a merge commit is needed. Like the work commits it is not signed and runs no hooks.
+	out, err := h.gitAll(ctx, root, "-c", "commit.gpgsign=false", "merge", "--no-ff", "--no-verify", "--no-edit", branch)
+	if err == nil {
+		return nil
+	}
+	conflicts, _ := h.git(ctx, root, "diff", "--name-only", "--diff-filter=U")
+	if _, e := h.git(ctx, root, "rev-parse", "--verify", "--quiet", "MERGE_HEAD"); e == nil {
+		h.git(ctx, root, "merge", "--abort")
+	}
+	switch {
+	case conflicts != "":
+		return errors.New("元のブランチの変更と衝突しました：" + strings.Join(strings.Fields(conflicts), "、"))
+	case strings.Contains(out, "untracked working tree files would be overwritten"):
+		return errUntracked
+	case strings.Contains(out, "would be overwritten"):
+		return errLocalChanges
+	}
+	if i := strings.LastIndexByte(out, '\n'); i >= 0 {
+		out = out[i+1:]
+	}
+	return errors.New("git merge に失敗しました（" + out + "）")
+}
+
+// mergeAroundLocalChanges takes the branch in although the human has uncommitted changes to the same
+// files: the changes are put aside, the branch is merged, and the changes are put back on top. They stay
+// uncommitted. When they do not fit on the merged files (both changed the same lines), everything is put
+// back as it was, from being the commit that was checked out, and the files in question are named.
+func mergeAroundLocalChanges(ctx context.Context, h host, root, branch, from string) error {
+	before, _ := h.git(ctx, root, "rev-parse", "--verify", "--quiet", "refs/stash")
+	if _, err := h.gitAll(ctx, root, "stash", "push", "-m", "kanbo: before taking in "+branch); err != nil {
+		return errLocalChanges
+	}
+	if after, _ := h.git(ctx, root, "rev-parse", "--verify", "--quiet", "refs/stash"); after == "" || after == before {
+		return errLocalChanges // nothing was put aside, so there is nothing to put back
+	}
+	kept := "。未コミットの変更は git stash に残っています（git stash pop で戻せます）"
+	if err := mergeHere(ctx, h, root, branch); err != nil {
+		if _, e := h.gitAll(ctx, root, "stash", "pop", "--index"); e != nil {
+			return errors.New(err.Error() + kept)
+		}
+		return err
+	}
+	if _, err := h.gitAll(ctx, root, "stash", "pop"); err == nil {
+		return nil
+	}
+	// The changes do not fit on the merged files. Back to where it was: the merge undone, the changes as
+	// they were. The stash is still there, since a pop that fails keeps it.
+	files, _ := h.git(ctx, root, "diff", "--name-only", "--diff-filter=U")
+	why := "未コミットの変更が、取り込む変更と同じ箇所を変えています"
+	if files != "" {
+		why += "（" + strings.Join(strings.Fields(files), "、") + "）"
+	}
+	why += "。その変更を先にコミットするか元に戻してから、もう一度取り込んでください"
+	if _, err := h.gitAll(ctx, root, "reset", "--hard", from); err != nil {
+		return errors.New(why + kept)
+	}
+	if _, err := h.gitAll(ctx, root, "stash", "pop", "--index"); err != nil {
+		return errors.New(why + kept)
+	}
+	return errors.New(why)
 }
 
 // branchGroup is the steps of a task that committed to the same branch of the same repository.
@@ -279,17 +340,22 @@ func (e *Engine) landFinished(ctx context.Context, taskID string, steps []store.
 		return "", err
 	}
 	if len(open) > 0 {
-		failed := false
+		// A round that settles a conflict was asked for by the human, together with taking the work in:
+		// that holds also where the environment leaves taking in to the human.
+		failed, asked, why := false, false, "うまくいかなかったステップがあるため、自動では取り込んでいません"
 		for _, st := range steps {
 			failed = failed || st.Kind == store.StepPart && st.State != store.StepDone
+			if asked = asked || st.Action == store.ActionResolve; st.Action == store.ActionResolve && st.State != store.StepDone {
+				why = "元のブランチの変更と衝突しました。衝突の解消はうまくいきませんでした：" + st.Error
+			}
 		}
 		if failed {
 			ids := []string{}
 			for _, st := range open {
 				ids = append(ids, st.ID)
 			}
-			err = e.Store.SetLanding(ctx, taskID, ids, "", "うまくいかなかったステップがあるため、自動では取り込んでいません", "")
-		} else if err = e.landTask(ctx, taskID, false); err != nil && ctx.Err() == nil {
+			err = e.Store.SetLanding(ctx, taskID, ids, "", why, "")
+		} else if err = e.landTask(ctx, taskID, asked); err != nil && ctx.Err() == nil {
 			err = nil // not taken in; the reason is on the steps
 		}
 		if err != nil {

@@ -1,7 +1,8 @@
-# Started by redeploy.ps1, detached from Kanbo: puts bin\kanbo.next.exe in place of the running Kanbo's
+# Started by redeploy.ps1, detached from Kanbo: puts the new build in place of the running Kanbo's
 # executable, asks Kanbo to restart (it waits until no job is running, then starts the new executable with
 # its own arguments, working folder and environment), and checks that the new build is the one answering.
 # If it is not, the previous executable is put back. Progress goes to the log.
+# Only one swap runs at a time: a second one waits for the first, then swaps the Kanbo that one left.
 param([string]$Next, [string]$Version, [string]$Url, [string]$Log, [string]$Root)
 
 $ErrorActionPreference = 'Stop'
@@ -11,17 +12,31 @@ function ListenerPid($port) {
     $c = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($c) { $c.OwningProcess } else { $null }
 }
+# The version the Kanbo at $url calls itself: $null when nothing answers, '' when it answers without one.
 function ServedVersion($url) {
-    try { (Invoke-RestMethod -Uri "$url/api/state" -TimeoutSec 2).version } catch { $null }
+    try { $v = (Invoke-RestMethod -Uri "$url/api/agents" -TimeoutSec 2).version; if ($v) { "$v".Trim() } else { '' } } catch { $null }
+}
+# Start-Process refuses an empty argument list, so it is only passed when there is something in it.
+function StartKanbo($exe, $cmdline) {
+    $rest = ''
+    if ($cmdline) { $i = $cmdline.IndexOf('.exe'); if ($i -ge 0) { $rest = $cmdline.Substring($i + 4).Trim(); if ($rest.StartsWith('"')) { $rest = $rest.Substring(1).Trim() } } }
+    if ($rest) { Start-Process -FilePath $exe -WorkingDirectory $Root -WindowStyle Hidden -ArgumentList $rest | Out-Null }
+    else { Start-Process -FilePath $exe -WorkingDirectory $Root -WindowStyle Hidden | Out-Null }
 }
 
+$mutex = New-Object System.Threading.Mutex($false, 'KanboRedeploySwap')
 try {
+    try { $mutex.WaitOne() | Out-Null } catch [System.Threading.AbandonedMutexException] { }
+
     # Let the command that started this (and Kanbo's bookkeeping after it) finish first.
     Start-Sleep -Seconds 5
+    $Version = "$Version".Trim()
+    if (-not (Test-Path $Next)) { Log "nothing to put in place: $Next is gone"; exit 1 }
 
-    $oldPid = $null; $target = $null; $cmdline = $null
+    $oldPid = $null; $target = $null; $cmdline = $null; $port = 0
     if ($Url -match ':(\d+)/?$') {
-        $oldPid = ListenerPid ([int]$Matches[1])
+        $port = [int]$Matches[1]
+        $oldPid = ListenerPid $port
         if ($oldPid) {
             $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$oldPid"
             $target = $proc.ExecutablePath
@@ -69,8 +84,12 @@ try {
         }
         if (-not $gone) { $gone = Get-Date; Log "Kanbo (pid $oldPid) has stopped" }
         $v = ServedVersion $Url
-        if ($v -and $v -eq $Version) { Log "the new build answers ($v); done"; exit 0 }
-        if ($v) { Restore "Kanbo answers with '$v', not '$Version'"; exit 1 }
+        if ($v -eq $Version) { Log "the new build answers ($v); done"; exit 0 }
+        if ($null -ne $v) {
+            # Something answers, from the executable just put in place: it stays, whatever it calls itself.
+            Log "a Kanbo answers as '$v', not as '$Version'; leaving it running"
+            exit 1
+        }
         if (((Get-Date) - $gone).TotalSeconds -gt 60) { break }
     }
 
@@ -79,12 +98,19 @@ try {
         exit 1
     }
     # Kanbo is gone and nothing answers: put the old build back and start it again as it was started.
+    # A new build that runs without answering would hold the executable, so it is stopped first.
+    Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $target } | ForEach-Object {
+        Log "stopping pid $($_.ProcessId), which runs the new build without answering"
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Seconds 1
     Restore "Kanbo stopped and the new build does not answer"
-    $restArgs = @(); if ($cmdline) { $rest = $cmdline.Substring($cmdline.IndexOf('.exe') + 4).Trim().Trim('"').Trim(); if ($rest) { $restArgs = @($rest) } }
-    Start-Process -FilePath $target -WorkingDirectory $Root -WindowStyle Hidden -ArgumentList $restArgs | Out-Null
+    StartKanbo $target $cmdline
     Log "started the previous build again in $Root with: $cmdline"
     exit 1
 } catch {
     Log "failed: $_"
     exit 1
+} finally {
+    try { $mutex.ReleaseMutex() } catch { }
 }
