@@ -68,14 +68,16 @@ type OpenBranch struct {
 	Note      string `json:"note"`
 }
 
-// ListOpenBranches returns the work branches waiting for the human, oldest first. Tasks still being worked
-// on are left out: their branch is taken in when their steps are done. The exception is a branch whose merge
-// was already tried and held back (land_note): the human must be able to settle it even if the task is busy again.
+// ListOpenBranches returns the work branches waiting for the human, oldest first, whatever state the task is
+// in (a task waiting for an answer or marked failed still has a branch the human must be able to settle).
+// Only a task with steps still to run is left out: its branch is taken in when those steps are done. The
+// exception is a branch whose merge was already tried and held back (land_note).
 func (s *Store) ListOpenBranches(ctx context.Context) ([]OpenBranch, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT s.task_id, t.title, s.branch, MIN(s.repo), MAX(s.land_note)
 		FROM steps s JOIN tasks t ON t.id=s.task_id
-		WHERE s.branch<>'' AND s.landed='' AND (t.state NOT IN (?,?) OR s.land_note<>'')
-		GROUP BY s.task_id, s.branch ORDER BY MIN(s.created_at)`, TaskRunning, TaskTriaged)
+		WHERE s.branch<>'' AND s.landed='' AND (s.land_note<>'' OR NOT EXISTS
+			(SELECT 1 FROM steps o WHERE o.task_id=s.task_id AND o.state IN (?,?,?)))
+		GROUP BY s.task_id, s.branch ORDER BY MIN(s.created_at)`, StepPending, StepQueued, StepRunning)
 	if err != nil {
 		return nil, err
 	}
