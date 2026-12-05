@@ -76,6 +76,17 @@ kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-radius:
 .big{font-size:22px;font-weight:700;margin:0 0 6px}
 .fi{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:14px 16px;font-size:16px;display:flex;gap:10px;align-items:center;margin-bottom:8px}
 .fi.warn{border-color:var(--warn)}
+.ai{display:flex;gap:4px;flex-wrap:wrap;flex-basis:100%;padding-left:6px}
+.gref{margin-top:10px;padding:6px 8px;border:1px dashed var(--line);border-radius:8px;opacity:.75}
+.gcol{width:310px;flex:none;border-right:1px solid var(--line);overflow:auto;padding:12px;background:var(--bg);display:grid;gap:10px;align-content:start}
+.gcol .card{padding:8px 10px;font-size:13px}.gcol .li{flex-wrap:wrap}.gcol .li .t{flex-basis:100%}.gcol select{max-width:120px;font-size:12px}
+.gtabs{display:flex;gap:4px;padding:8px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.gtabs button.on{border-color:var(--accent);color:var(--accent);font-weight:700}
+.home{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;max-width:1100px;margin:0 auto}
+.pc{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--bg);cursor:pointer;margin-bottom:8px}.pc:hover{border-color:var(--accent)}
+.nb{border:2px solid var(--line);border-radius:10px;padding:8px 10px;margin:6px 0;font-size:13px;background:rgba(128,128,160,.06)}
+.nb>b{display:block;margin-bottom:4px}.nb.u{border-color:var(--accent)}.nb.p{border-color:var(--green)}.nb.t{border-color:var(--warn)}
+.nrow{display:flex;gap:8px;flex-wrap:wrap}.nrow>.nb{flex:1;min-width:150px}
 </style>
 </head>
 <body>
@@ -83,10 +94,22 @@ kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-radius:
   <div class="brand">Kan<span>bo</span></div>
   <div class="tabs" id="tabs"></div>
   <div class="spacer"></div>
-  <span class="muted" style="font-size:12px"><kbd>Ctrl+K</kbd> 切替　<kbd>Alt+1〜9</kbd> 最近使った順で切替</span>
+  <button id="diabtn">関係図（包含関係）</button><span class="muted" style="font-size:12px"><kbd>Ctrl+K</kbd> 切替　<kbd>Alt+1〜9</kbd> 最近使った順で切替</span>
 </div>
 <div class="banner" id="banner"></div>
 <div id="stage"></div>
+<div id="dia" class="ov" hidden><div class="box" style="width:min(780px,95vw);max-height:84vh;overflow:auto">
+ <div style="display:flex"><b>包含関係の図（前回のたたき台）</b><span class="spacer"></span><button id="diaclose">閉じる</button></div>
+ <div class="nb u"><b>ユーザー</b><div class="nrow">
+  <div class="nb"><b>覚えていること（全体）</b><small>ユーザー全体の事実</small></div>
+  <div class="nb"><b>実行環境（共有）</b><small>プロジェクトは指すだけ</small></div>
+  <div class="nb"><b>受信箱</b><small>どのプロジェクトにも属さないタスク → 振り分け</small></div></div>
+  <div class="nb p"><b>プロジェクト（複数）</b><div class="nrow">
+   <div class="nb"><b>型とパネル</b></div><div class="nb"><b>覚えていること（プロジェクト）</b><small>決定事項・メモ</small></div><div class="nb"><b>候補</b></div></div>
+   <div class="nb t"><b>タスク</b><div class="nrow"><div class="nb"><b>AIの処理</b><small>調査・ステップ・コーディング・取り込み</small></div><div class="nb"><b>チャットと指示</b></div></div></div>
+  </div></div>
+ <p class="muted" style="font-size:12px;margin:6px 0 0">実行環境・全体の覚えていることはプロジェクトの外にあり、プロジェクト画面からは参照（リンク）だけ。確定した形ではありません。</p>
+</div></div>
 <div id="pal" class="ov" hidden><div class="box">
   <input type="text" id="palq" placeholder="プロジェクトを検索（↑↓ で選び Enter）" autocomplete="off">
   <div id="pall" style="margin-top:8px"></div>
@@ -103,18 +126,18 @@ kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-radius:
 'use strict';
 const TYPES={
  dev:{label:'開発',desc:'実装タスクをブランチで進め、確認して取り込む',
-  panels:['needs','devActive','branches','failed','candidates','env','due','timeline','decisions']},
+  panels:['needs','tasks','devActive','branches','failed','candidates','env','due','timeline','decisions']},
  coord:{label:'調整',desc:'相手とのやり取り・日程・期限を管理する',
-  panels:['needs','waiting','schedule','due','people','drafts','timeline','decisions']},
+  panels:['needs','tasks','waiting','schedule','due','people','drafts','env','timeline','decisions']},
  research:{label:'調査・執筆',desc:'論点を調べ、出典つきでまとめ、下書きにする',
-  panels:['needs','topics','findings','sources','drafts','timeline','decisions']},
+  panels:['needs','tasks','topics','findings','sources','drafts','env','timeline','decisions']},
  other:{label:'その他',desc:'汎用。期限・進行中・候補だけの素朴な表示',
-  panels:['needs','due','active','candidates','timeline','decisions']}
+  panels:['needs','tasks','due','active','candidates','env','timeline','decisions']}
 };
-const PNAME={needs:'対応が要るもの',devActive:'着手中',branches:'ブランチ',failed:'失敗',candidates:'候補',env:'環境',due:'期限',timeline:'動き',decisions:'決定事項',waiting:'返信待ち',schedule:'日程',people:'関係者',drafts:'返信案/下書き',topics:'論点',findings:'結果',sources:'出典',active:'進行中'};
+const PNAME={needs:'対応が要るもの',devActive:'着手中',branches:'ブランチ',failed:'失敗',candidates:'候補',env:'実行環境（参照）',tasks:'タスクとAIの処理',due:'期限',timeline:'動き',decisions:'決定事項',waiting:'返信待ち',schedule:'日程',people:'関係者',drafts:'返信案/下書き',topics:'論点',findings:'結果',sources:'出典',active:'進行中'};
 const ST={candidate:['候補',''],running:['作業中','run'],review:['確認待ち','wait'],merge:['取り込み待ち','wait'],failed:['失敗','bad'],waiting:['返信待ち','wait'],answer:['回答待ち','wait'],draft:['返信案あり','wait'],done:['済み','go']};
 const D=[
- {id:'kanbo',name:'Kanbo',icon:'K',type:'dev',repo:'D:\\workspace\\kanbo',env:'本番ローカル：稼働中（:8787）',
+ {id:'kanbo',name:'Kanbo',icon:'K',type:'dev',repo:'D:\\workspace\\kanbo',envId:'local',
   desc:'個人向けAI秘書。受信箱→タスク→コード変更までを自動化する。',
   tasks:[
    {t:'プロジェクト画面のUI案を作る',s:'running',branch:'kanbo/task_82c2'},
@@ -128,7 +151,12 @@ const D=[
   timeline:['10:42 タスク「UI案」のステップ1を開始','10:05 「通知の重複」が確認待ちに','昨日 「SSE再接続」ステップ3が失敗','昨日 「文脈つき指示」が取り込み待ちに'],
   decisions:['コミットはKanboが行う（エージェントは行わない）','UIは当面1ファイルの静的HTMLで持つ','ポートは8787固定（ループバックのみ）'],
   people:[],schedule:[],topics:[],findings:[],sources:[],drafts:[]},
- {id:'chonai',name:'町内会の行事',icon:'町',type:'coord',repo:'',env:'',
+ {id:'blog',name:'技術ブログ基盤',icon:'技',type:'dev',repo:'~/work/blog',envId:'wsl',
+  desc:'静的サイトジェネレータの移行。WSL上でビルドと確認を行う。',
+  tasks:[{t:'ビルドスクリプトをNode 22に更新',s:'running',branch:'kanbo/task_b01'},{t:'記事一覧のページ分割',s:'candidate'},{t:'RSSの出力を修正',s:'done'}],
+  timeline:['今朝 ビルド更新のステップ2を開始'],decisions:['記事はMarkdownのまま維持する'],
+  people:[],schedule:[],topics:[],findings:[],sources:[],drafts:[]},
+ {id:'chonai',name:'町内会の行事',icon:'町',type:'coord',repo:'',envId:'',
   desc:'1月の新年会と3月の清掃日の段取り。会場・参加者・予算の調整。',
   tasks:[
    {t:'会場の公民館に空き確認',s:'waiting',who:'公民館 佐藤さん',d:4},
@@ -144,7 +172,7 @@ const D=[
   drafts:['回覧板「新年会のお知らせ」（送信待ち）','佐藤さん宛「1/12 空き状況のお伺い」（送信済み）'],
   timeline:['今朝 回覧板の返信案を作成','昨日 田中さんに予算を問い合わせ','12/1 佐藤さんに空き確認を送信'],
   decisions:['新年会は1/12（日）で進める','参加費は1人1,000円以内'],topics:[],findings:[],sources:[]},
- {id:'hikkoshi',name:'引っ越しの手続き',icon:'引',type:'research',repo:'',env:'',
+ {id:'hikkoshi',name:'引っ越しの手続き',icon:'引',type:'research',repo:'',envId:'',
   desc:'転出・転入と各種契約の変更。必要な手続きと期限を調べてまとめる。',
   tasks:[
    {t:'転出届の必要書類を調べる',s:'done'},
@@ -161,18 +189,35 @@ const D=[
   timeline:['今朝 電気・ガスの調査結果が確認待ちに','昨日 管理会社に質問を送信','12/2 転出届の調査が完了'],
   decisions:['引っ越し日は1/25で確定','回線は現行事業者のまま移転する方針'],people:[],schedule:[]}
 ];
-let mode='A',cur='kanbo',mru=['kanbo','chonai','hikkoshi'],pstate={},palSel=0,newType='dev';
+const ENVS=[{id:'local',name:'このPC（ローカル）',st:'稼働中（:8787）',ok:true},{id:'wsl',name:'WSL(Ubuntu)',st:'接続OK',ok:true},{id:'ssh',name:'検証サーバ（SSH）',st:'未接続',ok:false}];
+const INBOX=[{id:'i1',t:'「請求書の送付先が変わった」との連絡に対応',src:'メール 取引先A'},{id:'i2',t:'来月の勉強会の会場を探して',src:'手動'},{id:'i3',t:'ログイン画面の文言を直したい',src:'手動'}];
+const GMEM=['返信は丁寧語、署名は「鈴木」','平日の連絡は18時以降を避ける','開発のコミットメッセージは日本語','自宅の最寄りは西口側'];
+const envOf=p=>ENVS.find(e=>e.id===p.envId);
+const KIND={coding:'コーディング',steps:'ステップ',research:'調査',ingest:'取り込み'};
+function aiOf(t){const m={candidate:[],running:[['research','done'],['steps','run'],['coding','run']],review:[['research','done'],['steps','done'],['coding','done']],merge:[['steps','done'],['coding','done'],['ingest','wait']],failed:[['research','done'],['steps','bad'],['coding','bad']],waiting:[['research','done'],['steps','wait']],answer:[['research','done'],['steps','wait']],draft:[['research','done'],['steps','done']],done:[['research','done'],['steps','done'],['ingest','done']]};return m[t.s]||[]}
+const AIST={done:['完了','go'],run:['実行中','run'],wait:['待ち','wait'],bad:['失敗','bad']};
+let gvB='proj',cHome=true;
+let mode='A',cur='kanbo',mru=['kanbo','blog','chonai','hikkoshi'],pstate={},palSel=0,newType='dev';
 const P=id=>D.find(p=>p.id===id);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const pill=s=>`<span class="pill ${ST[s][1]}">${ST[s][0]}</span>`;
 const need=p=>p.tasks.filter(t=>['review','answer','draft','merge','failed'].includes(t.s));
 const stOf=id=>pstate[id]||(pstate[id]={scroll:0,tab:'board',ask:''});
-const MODES={A:'案A 左レール＋ダッシュボード',B:'案B 上部スイッチャー＋カンバン',C:'案C フォーカス表示'};
+const projOpts=()=>D.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('');
+const gNeed=()=>{const r=[];D.forEach(p=>need(p).forEach(t=>r.push([p,t])));return r};
+const G={
+ inbox:()=>card('受信箱（未振り分け）',INBOX.map(i=>`<div class="li" data-i="${i.id}"><div class="t">${esc(i.t)}<br><small>${esc(i.src)}</small></div><select><option value="">振り分け先…</option>${projOpts()}</select><button data-assign="${i.id}">振り分け</button></div>`).join('')||'<div class="empty">空です 🎉</div>','',INBOX.length),
+ attn:()=>{const n=gNeed();return card('全体で対応が要るもの（確認待ち・回答待ち・失敗）',n.map(([p,t])=>`<div class="li" data-p="${p.id}" style="cursor:pointer">${pill(t.s)}<div class="t">${esc(t.t)}<br><small>${esc(p.name)}</small></div></div>`).join('')+INBOX.map(i=>`<div class="li"><span class="pill wait">未振り分け</span><div class="t">${esc(i.t)}<br><small>受信箱</small></div></div>`).join(''),'urgent',n.length+INBOX.length)},
+ env:()=>card('実行環境（共有）',ENVS.map(e=>{const u=D.filter(p=>p.envId===e.id);return `<div class="li"><div class="t"><b>${esc(e.name)}</b> <small>${esc(e.st)}</small><br><small>使用中：${u.length?u.map(p=>`<a href="#" data-p="${p.id}">${esc(p.name)}</a>`).join('、'):'なし'}</small></div><span class="pill ${e.ok?'go':'bad'}">${e.ok?'OK':'未接続'}</span><button>設定</button></div>`}).join('')+'<div class="li"><div class="t muted">＋ 環境を追加</div></div>','',ENVS.length),
+ mem:()=>card('覚えていること（全体）',GMEM.map(s=>li('✔ '+esc(s),'<button>編集</button>')).join('')+'<div class="li"><div class="t muted">＋ 追加</div></div>','',GMEM.length)
+};
+const GNAME={proj:'プロジェクト',inbox:'受信箱',attn:'全体で対応',env:'実行環境',mem:'覚えていること'};
+const MODES={A:'案A 左レール＋全体の列',B:'案B 上部タブ',C:'案C ホーム→プロジェクト'};
 const AIMS={
- A:'狙い：全プロジェクトが常に見え、1クリックで切替。型ごとにパネル構成が変わる“司令室”。（型セレクタで切替を試せます）',
- B:'狙い：切替はキーボード中心（Ctrl+K）。本体は進み具合が一目で分かる列。「概要」タブで案Aのパネルも見られる。',
- C:'狙い：今日やること・待っていることだけ。迷わず次の一手に着手するための最小表示。'};
-function switchTo(id){save();cur=id;mru=[id,...mru.filter(x=>x!==id)];render()}
+ A:'外側の置き方：左に「プロジェクト列」と「全体の列（受信箱・要対応・環境・覚えていること）」を常に表示。　狙い：全プロジェクトが常に見え、1クリックで切替。型ごとにパネル構成が変わる“司令室”。（型セレクタで切替を試せます）',
+ B:'外側の置き方：上部タブで「プロジェクト／受信箱／全体で対応／実行環境／覚えていること」を別画面にする。　狙い：切替はキーボード中心（Ctrl+K）。本体は進み具合が一目で分かる列。「概要」タブで案Aのパネルも見られる。',
+ C:'外側の置き方：全体のホームから各プロジェクトに入る。ホームに受信箱・要対応・環境・全体の記憶が並ぶ。　狙い：今日やること・待っていることだけ。迷わず次の一手に着手するための最小表示。'};
+function switchTo(id){save();cur=id;gvB='proj';cHome=false;mru=[id,...mru.filter(x=>x!==id)];render()}
 function save(){const s=document.querySelector('.scroll');if(s)stOf(cur).scroll=s.scrollTop;const a=document.getElementById('ask');if(a)stOf(cur).ask=a.value}
 function li(t,right){return `<div class="li"><div class="t">${t}</div>${right||''}</div>`}
 function card(title,body,cls,cnt){return `<section class="card ${cls||''}"><h2>${title}${cnt!=null?`<span class="cnt">${cnt}</span>`:''}</h2>${body}</section>`}
@@ -184,7 +229,8 @@ const PANELS={
  failed:p=>{const a=p.tasks.filter(t=>t.s==='failed');return card('失敗したステップ',a.map(t=>li(`${esc(t.t)}<br><small>${esc(t.note)}</small>`,'<button>ログ</button>')).join('')||'<div class="empty">失敗はありません</div>','',a.length)},
  candidates:p=>{const a=p.tasks.filter(t=>t.s==='candidate');return card('候補（未着手）',a.map(t=>li(esc(t.t),'<button>着手</button>')).join('')||'<div class="empty">なし</div>','',a.length)},
  active:p=>{const a=p.tasks.filter(t=>t.s==='running');return card('進行中',a.map(t=>li(esc(t.t),pill(t.s))).join('')||'<div class="empty">なし</div>','',a.length)},
- env:p=>card('実行環境',li(esc(p.env||'未設定'),'<span class="pill go">OK</span>')+li('リポジトリ：<code>'+esc(p.repo||'未設定')+'</code>','')),
+ env:p=>{const e=envOf(p);if(!e)return card('実行環境（共有を参照）','<div class="empty">なし（この型ではコードを実行しません）</div>');return card('実行環境（共有を参照）',li(`${esc(e.name)} <small>${esc(e.st)}</small>`,`<span class="pill ${e.ok?'go':'bad'}">${e.ok?'OK':'未接続'}</span>`)+li('リポジトリ：<code>'+esc(p.repo||'未設定')+'</code>','')+`<div class="li"><div class="t"><small>指しているだけです。環境そのものは共有の設定で管理します。</small></div><button data-g="env">共有の設定へ →</button></div>`)},
+ tasks:p=>{const a=p.tasks.filter(t=>t.s!=='done');return card('タスク（このプロジェクトに直接属する）',a.map(t=>`<div class="li" style="flex-wrap:wrap"><div class="t">${esc(t.t)}</div>${pill(t.s)}<div class="ai">${aiOf(t).map(x=>`<span class="pill ${AIST[x[1]][1]}">${KIND[x[0]]}：${AIST[x[1]][0]}</span>`).join('')||'<small>AIの処理はまだありません</small>'}</div></div>`).join('')||'<div class="empty">なし</div>','span2',a.length)},
  due:p=>{const a=p.tasks.filter(t=>t.due);return card('期限が近いもの',a.map(t=>li(esc(t.t),`<span class="pill wait">${t.due}</span>`)).join('')||'<div class="empty">期限つきはありません</div>','',a.length)},
  waiting:p=>{const a=p.tasks.filter(t=>t.who&&t.s!=='done');return card('返信待ち・回答待ち',a.map(t=>li(`${esc(t.t)}<br><small>${esc(t.who)}</small>`,`<span class="pill ${t.d>=3?'bad':'wait'}">${t.d}日経過</span>`)).join('')||'<div class="empty">なし</div>','',a.length)},
  schedule:p=>card('日程（確定／候補）',p.schedule.map(s=>li(`<b>${esc(s[0])}</b> ${esc(s[1])}`,`<span class="pill ${s[2]==='確定'?'go':''}">${s[2]}</span>`)).join('')||'<div class="empty">なし</div>'),
@@ -194,12 +240,12 @@ const PANELS={
  findings:p=>card('まとめた結果',p.findings.map(s=>li(esc(s))).join('')||'<div class="empty">なし</div>'),
  sources:p=>card('出典',p.sources.map(s=>li(`${esc(s[0])}<br><small>${esc(s[1])}</small>`)).join('')||'<div class="empty">なし</div>'),
  timeline:p=>card('最近の動き','<div class="tl">'+p.timeline.map(s=>`<div>${esc(s)}</div>`).join('')+'</div>'),
- decisions:p=>card('決定事項・メモ',p.decisions.map(s=>li('✔ '+esc(s))).join('')+'<div class="li"><div class="t muted">＋ メモを追加</div></div>')
+ decisions:p=>card('覚えていること',`<small>このプロジェクト（決定事項・メモ）</small>`+p.decisions.map(s=>li('✔ '+esc(s))).join('')+'<div class="li"><div class="t muted">＋ メモを追加</div></div>'+`<div class="gref"><small>全体（参照のみ・<a href="#" data-g="mem">全体の設定で編集</a>）</small>`+GMEM.map(s=>`<div class="li"><div class="t">🔒 ${esc(s)}</div></div>`).join('')+'</div>')
 };
 const typeSel=p=>`<select class="typesel" id="typesel" title="仕事の進め方（型）">${Object.keys(TYPES).map(k=>`<option value="${k}" ${k===p.type?'selected':''}>型：${TYPES[k].label}</option>`).join('')}</select>`;
 function head(p){
   return `<div class="phead"><h1>${esc(p.name)}</h1>${typeSel(p)}
-   ${p.repo?`<span class="pill">repo ${esc(p.repo)}</span>`:''}${p.env?`<span class="pill go">${esc(p.env)}</span>`:''}
+   ${p.repo?`<span class="pill">repo ${esc(p.repo)}</span>`:''}${envOf(p)?`<span class="pill go">${esc(envOf(p).name)}</span>`:''}
    <div class="spacer"></div><button>⚙ 設定</button>
    <p class="desc">${esc(p.desc)}　<small>（${TYPES[p.type].desc}）</small></p></div>`;
 }
@@ -213,28 +259,38 @@ function viewA(){
   const p=P(cur);
   return `<div class="rail">${mru.map((id,i)=>{const q=P(id);const n=need(q).length;return `<div class="ico ${id===cur?'on':''}" data-p="${id}" title="${esc(q.name)}（Alt+${i+1}）">${esc(q.icon)}${n?`<span class="badge">${n}</span>`:''}<span class="n">${i<9?i+1:''}</span></div>`}).join('')}
    <div class="ico" id="newp" title="新規プロジェクト">＋</div></div>
+   <div class="gcol">${G.inbox()}${G.attn()}${G.env()}${G.mem()}</div>
    <div class="main">${head(p)}<div class="scroll">${dash(p)}</div></div>`;
 }
 const COLS=[['候補',['candidate']],['着手中',['running','waiting','failed']],['確認待ち',['review','merge','answer','draft']],['済み',['done']]];
 function viewB(){
+  const tabs=`<div class="gtabs">${Object.keys(GNAME).map(k=>`<button data-gv="${k}" class="${k===gvB?'on':''}">${GNAME[k]}${k==='inbox'?` (${INBOX.length})`:k==='attn'?` (${gNeed().length+INBOX.length})`:''}</button>`).join('')}</div>`;
+  if(gvB!=='proj')return `<div class="main">${tabs}<div class="scroll"><div style="max-width:800px;margin:0 auto">${G[gvB]()}</div></div></div>`;
+  return `<div class="main">${tabs}${viewB0()}</div>`;
+}
+function viewB0(){
   const p=P(cur),s=stOf(cur);
   const board=`<div class="kan">${COLS.map(c=>{const a=p.tasks.filter(t=>c[1].includes(t.s));return `<div class="col"><h2>${c[0]} <span class="cnt">${a.length}</span></h2>${a.map(t=>`<div class="kc">${esc(t.t)}<div class="row">${pill(t.s)}${t.who?`<span class="pill">${esc(t.who)}</span>`:''}${t.due?`<span class="pill wait">${t.due}</span>`:''}</div></div>`).join('')}</div>`}).join('')}</div>`;
   const body=s.tab==='board'?`<div class="bwrap"><div>${board}</div><div>${PANELS.needs(p,'side')}<div style="height:12px"></div>${PANELS.timeline(p)}<div style="height:12px"></div>${askBox(p)}</div></div>`:dash(p);
-  return `<div class="main"><div class="phead"><div class="sw" id="swbtn">▾ ${esc(p.name)} <kbd>Ctrl+K</kbd></div>
+  return `<div class="phead"><div class="sw" id="swbtn">▾ ${esc(p.name)} <kbd>Ctrl+K</kbd></div>
    <div class="recent">${mru.slice(1,4).map((id,i)=>`<button data-p="${id}">${esc(P(id).name)} <kbd>Alt+${i+2}</kbd></button>`).join('')}</div><div class="spacer"></div>
-   <span class="pill">型：${TYPES[p.type].label}</span>${p.repo?`<span class="pill">repo</span>`:''}${p.env?`<span class="pill go">環境OK</span>`:''}<button id="newp">＋ 新規</button>
+   <span class="pill">型：${TYPES[p.type].label}</span>${p.repo?`<span class="pill">repo</span>`:''}${envOf(p)?`<span class="pill go">環境OK</span>`:''}<button id="newp">＋ 新規</button>
    <p class="desc">${esc(p.desc)}</p></div>
-   <div class="scroll"><div class="subtabs"><button data-tab="board" class="${s.tab==='board'?'on':''}">かんばん</button><button data-tab="dash" class="${s.tab==='dash'?'on':''}">概要（型別パネル）</button><span class="spacer"></span>${typeSel(p)}</div>${body}</div></div>`;
+   <div class="scroll"><div class="subtabs"><button data-tab="board" class="${s.tab==='board'?'on':''}">かんばん</button><button data-tab="dash" class="${s.tab==='dash'?'on':''}">概要（型別パネル）</button><span class="spacer"></span>${typeSel(p)}</div>${body}</div>`;
 }
 function viewC(){
+  if(cHome)return `<div class="main"><div class="phead"><h1>ホーム</h1><span class="muted">全体の状況。プロジェクトを選んで入ります。</span></div><div class="scroll"><div class="home">
+   <div>${G.attn()}<div style="height:14px"></div>${G.inbox()}</div>
+   <div>${card('プロジェクト',D.map(p=>`<div class="pc" data-p="${p.id}"><b>${esc(p.name)}</b> <span class="pill">${TYPES[p.type].label}</span>${need(p).length?` <span class="pill wait">対応 ${need(p).length}</span>`:''}<br><small>${esc(p.desc)}</small></div>`).join('')+'<div class="pc" id="newp">＋ 新規プロジェクト</div>')}<div style="height:14px"></div>${G.env()}<div style="height:14px"></div>${G.mem()}</div>
+  </div></div></div>`;
   const p=P(cur),n=need(p),run=p.tasks.filter(t=>t.s==='running'),w=p.tasks.filter(t=>t.s==='waiting');
   const due=p.tasks.filter(t=>t.due);
-  return `<div class="main"><div class="phead"><div class="sw" id="swbtn">▾ ${esc(p.name)} <kbd>Ctrl+K</kbd></div><span class="pill">型：${TYPES[p.type].label}</span><div class="spacer"></div><small>${mru.slice(1,4).map((id,i)=>`<kbd>Alt+${i+2}</kbd> ${esc(P(id).name)}`).join('　')}</small></div>
+  return `<div class="main"><div class="phead"><button id="home">← ホーム</button><div class="sw" id="swbtn">▾ ${esc(p.name)} <kbd>Ctrl+K</kbd></div><span class="pill">型：${TYPES[p.type].label}</span><div class="spacer"></div><small>${mru.slice(1,4).map((id,i)=>`<kbd>Alt+${i+2}</kbd> ${esc(P(id).name)}`).join('　')}</small></div>
   <div class="scroll"><div class="focus">
    <div><p class="big">あなたの番（${n.length}）</p>${n.map(t=>`<div class="fi warn">${pill(t.s)}<span style="flex:1">${esc(t.t)}</span>${acts(t.s)}</div>`).join('')||'<div class="empty">なし 🎉</div>'}</div>
    <div><p class="big">待っていること（${w.length+run.length}）</p>${w.concat(run).map(t=>`<div class="fi">${pill(t.s)}<span style="flex:1">${esc(t.t)}</span>${t.who?`<small>${esc(t.who)}${t.d?` ${t.d}日`:''}</small>`:''}</div>`).join('')||'<div class="empty">なし</div>'}</div>
    <div><p class="big">期限</p>${due.map(t=>`<div class="fi">⏰ ${t.due}<span style="flex:1">${esc(t.t)}</span></div>`).join('')||'<div class="empty">なし</div>'}</div>
-   ${askBox(p)}</div></div></div>`;
+   <div class="home" style="grid-template-columns:1fr;max-width:760px">${PANELS.decisions(p)}${PANELS.env(p)}</div>${askBox(p)}</div></div></div>`;
 }
 function render(){
   document.getElementById('tabs').innerHTML=Object.keys(MODES).map(k=>`<button data-m="${k}" class="${k===mode?'on':''}">${MODES[k]}</button>`).join('');
@@ -256,6 +312,13 @@ function mt(){
 }
 document.addEventListener('click',e=>{
   const t=e.target,c=s=>t.closest(s);
+  if(t.id==='diabtn'){document.getElementById('dia').hidden=false;return}
+  if(t.id==='diaclose'||t.id==='dia'){document.getElementById('dia').hidden=true;return}
+  if(t.id==='home'){save();cHome=true;render();return}
+  if(c('[data-assign]')){const row=c('.li'),v=row.querySelector('select').value;if(!v)return;const id=c('[data-assign]').dataset.assign,i=INBOX.findIndex(x=>x.id===id);P(v).tasks.unshift({t:INBOX[i].t,s:'candidate'});INBOX.splice(i,1);save();render();return}
+  if(c('[data-g]')){e.preventDefault();const g=c('[data-g]').dataset.g;save();if(mode==='B')gvB=g;else if(mode==='C')cHome=true;render();return}
+  if(c('[data-gv]')){save();gvB=c('[data-gv]').dataset.gv;render();return}
+  if(c('select'))return;
   if(c('[data-m]')){save();mode=c('[data-m]').dataset.m;render();return}
   if(c('[data-pp]')){const id=c('[data-pp]').dataset.pp;palClose();switchTo(id);return}
   if(c('#palnew')){modalOpen();return}
@@ -268,7 +331,7 @@ document.addEventListener('click',e=>{
   if(t.id==='mcancel'||t.id==='modal'){document.getElementById('modal').hidden=true;return}
   if(t.id==='mok'){
     const n=document.getElementById('mname').value.trim()||'新しいプロジェクト';
-    const id='p'+Date.now();D.push({id,name:n,icon:n[0],type:newType,repo:'',env:'',desc:'（説明を書く）',tasks:[],timeline:['プロジェクトを作成'],decisions:[],people:[],schedule:[],topics:[],findings:[],sources:[],drafts:[]});
+    const id='p'+Date.now();D.push({id,name:n,icon:n[0],type:newType,repo:'',envId:'',desc:'（説明を書く）',tasks:[],timeline:['プロジェクトを作成'],decisions:[],people:[],schedule:[],topics:[],findings:[],sources:[],drafts:[]});
     document.getElementById('modal').hidden=true;switchTo(id);return}
   if(c('[data-h]')){document.getElementById('ask').value=c('[data-h]').dataset.h;return}
   if(t.id==='send'){const a=document.getElementById('ask');if(a.value.trim()){document.getElementById('reply').textContent='（モック）送信しました：'+a.value;a.value=''}return}
