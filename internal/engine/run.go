@@ -56,12 +56,10 @@ func (e *Engine) target(ctx context.Context, repo, envID, agent string) (t runTa
 		return t, "実行環境が見つかりません"
 	case !env.Enabled:
 		return t, "実行環境「" + env.Name + "」は無効になっています"
-	case env.Kind == store.EnvRemote:
-		return t, "実行環境「" + env.Name + "」（リモート）での実行にはまだ対応していません"
 	}
 	h := hostOf(env)
 	if !h.local() && !strings.HasPrefix(repo, "/") {
-		return t, "実行環境「" + env.Name + "」は WSL なので、リポジトリの場所は WSL の中のパス（/ で始まる）で指定します"
+		return t, "実行環境「" + env.Name + "」は WSL またはリモートなので、リポジトリの場所はその中のパス（/ で始まる）で指定します"
 	}
 	if !h.under(ctx, repo, env.Workdirs) {
 		return t, "リポジトリの場所が、実行環境「" + env.Name + "」の作業してよいフォルダの外です"
@@ -77,7 +75,7 @@ func (e *Engine) target(ctx context.Context, repo, envID, agent string) (t runTa
 	}
 	if !h.isDir(ctx, repo) {
 		if !h.local() {
-			return t, "リポジトリの場所が WSL（" + env.Target + "）の中に見つかりません"
+			return t, "リポジトリの場所が実行環境「" + env.Name + "」の中に見つかりません"
 		}
 		return t, "リポジトリの場所がこのPCに見つかりません"
 	}
@@ -216,7 +214,7 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	if _, err := h.git(ctx, wt, "var", "GIT_AUTHOR_IDENT"); err != nil {
 		where := ""
 		if !h.local() {
-			where = "WSL の中で、"
+			where = "実行先の中で、"
 		}
 		return fail("コミットに使う名前とメールが git に設定されていません。" + where + "git config --global user.name と user.email を設定してください")
 	}

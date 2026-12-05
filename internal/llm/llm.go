@@ -116,7 +116,16 @@ func (c *ClaudeCLI) run(ctx context.Context, req Request, dir, distro string, pr
 	}
 	f.Close()
 	prompt := f.Name()
-	if distro != "" {
+	if host, ok := SSHHost(distro); ok {
+		// Over SSH the prompt is written to a temporary file there, which is removed afterwards.
+		w := wslCommand(ctx, distro, "", "sh", "-c", `f=$(mktemp) && cat > "$f" && printf %s "$f"`, "sh")
+		w.Stdin = strings.NewReader(req.System)
+		out, err := w.Output()
+		if prompt = strings.TrimSpace(string(out)); err != nil || prompt == "" {
+			return Response{}, fmt.Errorf("claude: SSH (%s) could not be reached", host)
+		}
+		defer wslCommand(context.WithoutCancel(ctx), distro, "", "rm", "-f", "--", prompt).Run()
+	} else if distro != "" {
 		// The file is on the Windows side; the CLI in the distribution reads it under its Linux name.
 		out, err := wslCommand(ctx, distro, "", "wslpath", "-a", "-u", prompt).Output()
 		if prompt = strings.TrimSpace(string(out)); err != nil || prompt == "" {
@@ -233,6 +242,9 @@ func firstLine(s string) string {
 // wslCommand prepares a program to run inside a WSL distribution, in dir there (empty: anywhere). The
 // arguments arrive exactly as given.
 func wslCommand(ctx context.Context, distro, dir, name string, args ...string) *exec.Cmd {
+	if host, ok := SSHHost(distro); ok {
+		return sshCommand(ctx, host, dir, name, args...)
+	}
 	wsl := []string{"-d", distro}
 	if dir != "" {
 		wsl = append(wsl, "--cd", dir)
@@ -253,4 +265,52 @@ func ClaudeStatusIn(ctx context.Context, distro string) (installed, loggedIn boo
 	}
 	loggedIn, detail = authStatus(out)
 	return true, loggedIn, detail
+}
+
+// sshPrefix marks a "distro" that is really another host reached over SSH: "ssh:" and the host name, which is
+// whatever ssh accepts (a name from ~/.ssh/config, or user@host).
+const sshPrefix = "ssh:"
+
+// SSHTarget is the place name of an SSH host.
+func SSHTarget(host string) string { return sshPrefix + host }
+
+// SSHHost reads a place name made by SSHTarget.
+func SSHHost(place string) (string, bool) {
+	if strings.HasPrefix(place, sshPrefix) {
+		return strings.TrimPrefix(place, sshPrefix), true
+	}
+	return "", false
+}
+
+// SSHArgs are the options every ssh call gets: never ask anything on a terminal nobody looks at, and give up
+// on a host that does not answer.
+var SSHArgs = []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=30"}
+
+// ShQuote quotes s for a POSIX shell.
+func ShQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// SSHCommand prepares a program to run on an SSH host, in dir there (empty: the home folder). ssh hands the
+// command to the remote shell as one line, so every word is quoted. env are NAME=value settings.
+func SSHCommand(ctx context.Context, host, dir string, env []string, name string, args ...string) *exec.Cmd {
+	words := []string{"exec"}
+	if len(env) > 0 {
+		words = append(words, "env")
+		for _, kv := range env {
+			words = append(words, ShQuote(kv))
+		}
+	}
+	words = append(words, ShQuote(name))
+	for _, a := range args {
+		words = append(words, ShQuote(a))
+	}
+	line := strings.Join(words, " ")
+	if dir != "" {
+		line = "cd " + ShQuote(dir) + " && " + line
+	}
+	a := append(append([]string{}, SSHArgs...), "-T", "--", host, line)
+	return killTree(exec.CommandContext(ctx, "ssh", a...))
+}
+
+func sshCommand(ctx context.Context, host, dir, name string, args ...string) *exec.Cmd {
+	return SSHCommand(ctx, host, dir, nil, name, args...)
 }

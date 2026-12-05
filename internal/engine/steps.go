@@ -477,7 +477,7 @@ func (e *Engine) answer(ctx context.Context, d store.TaskDetail, results []stepR
 	for _, env := range envs {
 		for _, dir := range env.Workdirs {
 			if env.Enabled {
-				runs := e.Coder != nil && e.WorkRoot != "" && env.Kind != store.EnvRemote
+				runs := e.Coder != nil && e.WorkRoot != ""
 				in.Workspaces = append(in.Workspaces, workspace{dir, env.Name, runs})
 			}
 		}

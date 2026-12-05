@@ -99,7 +99,7 @@ func onOff(on bool) string {
 // hasPath reports where the list holds the path, told apart the way the environment's own paths are.
 func hasPath(env store.Environment, list []string, p string) int {
 	for i, x := range list {
-		if x == p || env.Kind != store.EnvWSL && strings.EqualFold(strings.TrimRight(x, `\/`), strings.TrimRight(p, `\/`)) {
+		if x == p || env.Kind == store.EnvLocal && strings.EqualFold(strings.TrimRight(x, `\/`), strings.TrimRight(p, `\/`)) {
 			return i
 		}
 	}
@@ -122,8 +122,8 @@ func applySettings(env store.Environment, changes []settingChange) (store.Enviro
 		if p == "" {
 			return errors.New(label + "に入れるフォルダが書かれていません")
 		}
-		if env.Kind == store.EnvWSL && !strings.HasPrefix(p, "/") {
-			return errors.New(label + "は、WSL の中のパス（/ から始まるもの）で指定します：" + p)
+		if env.Kind != store.EnvLocal && !strings.HasPrefix(p, "/") {
+			return errors.New(label + "は、WSL やリモートの中のパス（/ から始まるもの）で指定します：" + p)
 		}
 		switch i := hasPath(env, *items, p); {
 		case add && i < 0:

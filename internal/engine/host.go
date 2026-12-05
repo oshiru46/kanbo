@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"kanbo/internal/llm"
 	"kanbo/internal/store"
 )
 
@@ -26,8 +27,11 @@ type host struct {
 }
 
 func hostOf(env store.Environment) host {
-	if env.Kind == store.EnvWSL {
+	switch env.Kind {
+	case store.EnvWSL:
 		return host{distro: env.Target}
+	case store.EnvRemote:
+		return host{distro: llm.SSHTarget(env.Target)}
 	}
 	return host{}
 }
@@ -39,6 +43,10 @@ func (h host) command(ctx context.Context, dir string, env []string, name string
 	if h.local() {
 		cmd := exec.CommandContext(ctx, name, args...)
 		cmd.Dir, cmd.Env = dir, append(os.Environ(), env...)
+		return cmd
+	}
+	if ssh, ok := llm.SSHHost(h.distro); ok {
+		cmd := llm.SSHCommand(ctx, ssh, dir, env, name, args...)
 		return cmd
 	}
 	// --exec starts the program directly, so the arguments arrive exactly as given, whatever they contain.

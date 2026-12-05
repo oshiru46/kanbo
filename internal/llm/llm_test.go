@@ -107,3 +107,18 @@ func TestRegistryCanSearch(t *testing.T) {
 	}
 	var _ Searcher = reg
 }
+
+func TestSSHCommandQuotesEveryWord(t *testing.T) {
+	cmd := SSHCommand(context.Background(), "box", "/srv/it's", []string{"A=b c"}, "git", "-C", "x;y")
+	got := cmd.Args[len(cmd.Args)-1]
+	want := `cd '/srv/it'\''s' && exec env 'A=b c' 'git' '-C' 'x;y'`
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if cmd.Args[len(cmd.Args)-2] != "box" || cmd.Args[len(cmd.Args)-3] != "--" {
+		t.Fatalf("host must follow --: %v", cmd.Args)
+	}
+	if h, ok := SSHHost(SSHTarget("box")); !ok || h != "box" {
+		t.Fatal("SSHHost does not read SSHTarget")
+	}
+}
