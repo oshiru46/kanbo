@@ -58,6 +58,7 @@ a{color:var(--accent);overflow-wrap:anywhere}
 #graph{flex:1;min-height:0;display:flex;flex-direction:column}
 #envs{flex:1;min-height:0;overflow:auto}
 .envbody{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px;padding:16px 18px;max-width:1300px}
+.dragging{outline:2px dashed #2563eb;outline-offset:2px;background:rgba(37,99,235,.06)}
 .envcard{display:grid;gap:6px}.envcard .field{margin:0}.envcard label{color:var(--muted)}
 input[type=number]{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px}
 p.muted{margin:0 0 10px}
@@ -127,7 +128,7 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
       <small id="channelHelp"></small>
       <textarea id="text" placeholder="依頼や、届いたメッセージを貼り付ける…" required aria-label="本文"></textarea>
       <div id="pics" class="row" style="gap:6px;flex-wrap:wrap"></div>
-      <div class="row"><label class="field" style="margin:0">画像を付ける <input type="file" id="picFile" accept="image/png,image/jpeg,image/gif,image/webp" multiple></label></div>
+      <small>画像は貼り付け（Ctrl+V）かドラッグ＆ドロップで付けます。</small>
       <label class="field" style="margin:0">担当 <select id="agent" data-agent-select="default"></select></label>
       <button class="primary" type="submit">渡す</button>
       <small>秘書がウェブ検索を使うのは「自分の依頼」のときだけです。人から届いた文面を貼るときは、届いた経路と送ってきた人を指定してください。</small>
@@ -711,7 +712,7 @@ function instructBlock(p) {
     <form data-instruct-form>
       <textarea data-instruct-text maxlength="8000" style="min-height:60px" placeholder="例：候補「ステップを止める」に着手して（Ctrl+Enter で送信）" aria-label="プロジェクトへの指示" ${s.sending ? 'disabled' : ''}>${esc(s.draft)}</textarea>
       <div class="row" style="gap:6px;flex-wrap:wrap">${s.pics.map((u, i) => `<span style="position:relative"><img src="${u}" alt="添付画像" style="height:48px;border:1px solid var(--line);border-radius:4px"><button type="button" data-instruct-unpic="${i}" title="外す" style="position:absolute;top:0;right:0">×</button></span>`).join('')}</div>
-      <div class="row"><label style="flex:0">画像<input type="file" accept="image/*" multiple data-instruct-file></label>
+      <div class="row"><small style="flex:1">画像は貼り付けかドラッグ＆ドロップで付けます。</small>
         <button class="primary" type="submit" ${s.sending ? 'disabled' : ''}>指示を出す</button>${s.sent ? '<small>渡しました。候補の欄に出ます。</small>' : ''}</div>
     </form>`;
 }
@@ -746,17 +747,28 @@ function renderProjects() {
     </div>`;
   }).join('') || '<div class="empty">プロジェクトはまだありません。</div>';
 }
-$('#projectList').addEventListener('change', e => {
-  const f = e.target.closest('[data-instruct-file]');
-  if (!f) return;
-  const s = instrOf(f.closest('[data-project]').dataset.project), id = f.closest('[data-project]').dataset.project;
-  for (const file of f.files) {
+function addInstructPics(projectId, files) {
+  const s = instrOf(projectId);
+  for (const file of files) {
+    if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) { showError(new Error('png、jpeg、gif、webp の画像だけ付けられます')); continue; }
+    if (file.size > MAX_PIC_BYTES) { showError(new Error('画像は1枚5MB までです')); continue; }
     if (s.pics.length >= MAX_PICS) { showError(new Error(`画像は${MAX_PICS}枚までです`)); break; }
     const r = new FileReader();
     r.onload = () => { if (s.pics.length < MAX_PICS) { s.pics.push(r.result); renderProjects(); } };
     r.readAsDataURL(file);
   }
-  f.value = '';
+}
+$('#projectList').addEventListener('paste', e => {
+  const f = e.target.closest('[data-instruct-form]');
+  if (f && e.clipboardData.files.length) addInstructPics(f.closest('[data-project]').dataset.project, [...e.clipboardData.files]);
+});
+$('#projectList').addEventListener('dragover', e => { const f = e.target.closest('[data-instruct-form]'); if (f) { e.preventDefault(); f.classList.add('dragging'); } });
+$('#projectList').addEventListener('dragleave', e => { const f = e.target.closest('[data-instruct-form]'); if (f && !f.contains(e.relatedTarget)) f.classList.remove('dragging'); });
+$('#projectList').addEventListener('drop', e => {
+  const f = e.target.closest('[data-instruct-form]');
+  if (!f) return;
+  e.preventDefault(); f.classList.remove('dragging');
+  addInstructPics(f.closest('[data-project]').dataset.project, [...e.dataTransfer.files]);
 });
 $('#projectForm').addEventListener('submit', e => {
   e.preventDefault();
@@ -1074,7 +1086,7 @@ function renderPics() {
 }
 function addPics(files) {
   for (const f of files) {
-    if (!/^image/(png|jpeg|gif|webp)$/.test(f.type)) { showError(new Error('png、jpeg、gif、webp の画像だけ付けられます')); continue; }
+    if (!/^image\/(png|jpeg|gif|webp)$/.test(f.type)) { showError(new Error('png、jpeg、gif、webp の画像だけ付けられます')); continue; }
     if (f.size > MAX_PIC_BYTES) { showError(new Error('画像は1枚5MB までです')); continue; }
     if (pics.length >= MAX_PICS) { showError(new Error(`画像は${MAX_PICS}枚までです`)); break; }
     const r = new FileReader();
@@ -1082,10 +1094,10 @@ function addPics(files) {
     r.readAsDataURL(f);
   }
 }
-$('#picFile').addEventListener('change', e => { addPics(e.target.files); e.target.value = ''; });
 $('#form').addEventListener('paste', e => addPics([...e.clipboardData.files]));
-$('#form').addEventListener('dragover', e => e.preventDefault());
-$('#form').addEventListener('drop', e => { e.preventDefault(); addPics([...e.dataTransfer.files]); });
+$('#form').addEventListener('dragover', e => { e.preventDefault(); $('#form').classList.add('dragging'); });
+$('#form').addEventListener('dragleave', e => { if (!$('#form').contains(e.relatedTarget)) $('#form').classList.remove('dragging'); });
+$('#form').addEventListener('drop', e => { e.preventDefault(); $('#form').classList.remove('dragging'); addPics([...e.dataTransfer.files]); });
 $('#pics').addEventListener('click', e => { const b = e.target.closest('[data-unpic]'); if (b) { pics.splice(+b.dataset.unpic, 1); renderPics(); } });
 
 // 「自分の依頼」は送信者が自分に決まるので欄を隠す。人から届いたものは送ってきた人を書いてもらう。
