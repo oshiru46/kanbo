@@ -522,9 +522,9 @@ func revertMerge(ctx context.Context, h host, root string, m store.MergedRange) 
 	} else {
 		args = append(args, m.From+".."+m.To)
 	}
-	out, err := h.gitAll(ctx, root, append([]string{"-c", "commit.gpgsign=false"}, args...)...)
+	out, err := h.gitAll(ctx, root, args...)
 	if err == nil {
-		out, err = h.gitAll(ctx, root, "-c", "commit.gpgsign=false", "commit", "--no-verify", "-q", "-m", "Revert "+m.Branch+"（Kanbo がマージした変更の取り消し）")
+		out, err = h.gitAll(ctx, root, "commit", "--no-verify", "-q", "-m", "Revert "+m.Branch+"（Kanbo がマージした変更の取り消し）")
 	}
 	if err != nil {
 		conflicts, _ := h.git(ctx, root, "diff", "--name-only", "--diff-filter=U")

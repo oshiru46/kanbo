@@ -352,7 +352,7 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 			changed := "ファイルの変更はまだありませんでした。"
 			h.git(bg, wt, stage...)
 			if stat, _ := h.git(bg, wt, "diff", "--cached", "--stat"); stat != "" {
-				if _, err := h.git(bg, wt, "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", st.Title+"（途中）\n\nKanbo step "+st.ID); err != nil {
+				if _, err := h.git(bg, wt, "commit", "--no-verify", "-m", st.Title+"（途中）\n\nKanbo step "+st.ID); err != nil {
 					keep = true
 					return fail("途中の変更をコミットできませんでした（" + err.Error() + "）。変更は " + kept() + " に残しています")
 				}
@@ -379,7 +379,7 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 		if resolving {
 			title = conflict.Into + " を合流し、衝突を解消"
 		}
-		if _, err := h.git(bg, wt, "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", title+"\n\nKanbo step "+st.ID); err != nil {
+		if _, err := h.git(bg, wt, "commit", "--no-verify", "-m", title+"\n\nKanbo step "+st.ID); err != nil {
 			keep = true
 			return fail("変更をコミットできませんでした（" + err.Error() + "）。変更は " + kept() + " に残しています")
 		}
