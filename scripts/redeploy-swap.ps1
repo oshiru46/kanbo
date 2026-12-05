@@ -48,10 +48,15 @@ try {
         $target = Join-Path $Root 'bin\kanbo.exe'
         Log "no running Kanbo found at '$Url'; only replacing $target"
     }
-    $old = Join-Path (Split-Path $target -Parent) 'kanbo.old.exe'
+    $dir = Split-Path $target -Parent
+    $old = Join-Path $dir 'kanbo.old.exe'
     $backedUp = $false
 
-    # A running executable cannot be overwritten on Windows, but it can be renamed.
+    # A running executable cannot be overwritten on Windows, but it can be renamed. The previous backup
+    # may itself still be running (a Kanbo whose executable was swapped without a restart): it cannot be
+    # removed then, so this backup gets a name of its own. Backups nothing runs any more are cleared.
+    Get-ChildItem -Path $dir -Filter 'kanbo.old*.exe' -ErrorAction SilentlyContinue | ForEach-Object { try { Remove-Item -Force $_.FullName -ErrorAction Stop } catch { } }
+    if (Test-Path $old) { $old = Join-Path $dir ("kanbo.old.{0}.exe" -f $PID) }
     if (Test-Path $target) { Move-Item -Force $target $old; $backedUp = $true }
     Move-Item -Force $Next $target
     Log "put $Version in place at $target (previous kept as $old)"
