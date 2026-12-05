@@ -90,6 +90,26 @@ kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-radius:
 .nb{border:2px solid var(--line);border-radius:10px;padding:8px 10px;margin:6px 0;font-size:13px;background:rgba(128,128,160,.06)}
 .nb>b{display:block;margin-bottom:4px}.nb.u{border-color:var(--accent)}.nb.p{border-color:var(--green)}.nb.t{border-color:var(--warn)}
 .nrow{display:flex;gap:8px;flex-wrap:wrap}.nrow>.nb{flex:1;min-width:150px}
+.rail2{overflow:hidden;gap:0;padding:0}
+.rg{display:flex;flex-direction:column;align-items:center;gap:10px;padding:12px 0 8px;flex:none}
+.rg.pj{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;width:100%;padding-top:12px}
+.rg.bt{border-top:1px solid var(--line);width:100%;padding:12px 0}
+.rsep2{width:44px;border-top:4px solid var(--line);margin:10px 0 4px;flex:none;border-radius:2px}
+.ico[draggable=true]{cursor:grab}
+.ico.dragging{opacity:.35}
+.ico.ins-before::after,.ico.ins-after::after{content:'';position:absolute;left:-6px;right:-6px;height:3px;border-radius:2px;background:var(--accent)}
+.ico.ins-before::after{top:-7px}.ico.ins-after::after{bottom:-7px}
+.ico .badge.bad{background:var(--bad);color:#fff}
+.ico .badge.run{top:auto;bottom:-4px;background:var(--accent);color:var(--bg)}
+.sumrow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:12px}
+.sum{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:8px 12px}
+.sum b{font-size:22px;display:block;line-height:1.2}.sum.run b{color:var(--accent)}.sum.wait b{color:var(--warn)}.sum.fail b{color:var(--bad)}.sum.done b{color:var(--green)}
+.pfs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}.pfs button{border-radius:20px;font-size:12px}.pfs button.on{background:var(--accent);color:var(--bg);border-color:var(--accent);font-weight:700}
+.prow{display:grid;grid-template-columns:160px minmax(0,1.6fr) minmax(0,1.2fr) 130px 90px 100px;gap:8px;align-items:center;padding:5px 0;border-top:1px solid var(--line);font-size:13px}
+.prow.h{border-top:0;color:var(--muted);font-size:11px}
+.pm2{display:inline-block;width:16px;height:16px;border-radius:5px;background:var(--accent);color:var(--bg);font-size:10px;font-weight:800;line-height:16px;text-align:center;margin-right:5px}
+.setwrap{display:flex;gap:18px;align-items:flex-start}
+.stabs{display:flex;flex-direction:column;gap:4px;width:190px;flex:none}.stabs button{text-align:left}.stabs button.on{border-color:var(--accent);color:var(--accent);font-weight:700}
 </style>
 </head>
 <body>
@@ -200,7 +220,8 @@ const KIND={coding:'コーディング',steps:'ステップ',research:'調査',i
 function aiOf(t){const m={candidate:[],running:[['research','done'],['steps','run'],['coding','run']],review:[['research','done'],['steps','done'],['coding','done']],merge:[['steps','done'],['coding','done'],['ingest','wait']],failed:[['research','done'],['steps','bad'],['coding','bad']],waiting:[['research','done'],['steps','wait']],answer:[['research','done'],['steps','wait']],draft:[['research','done'],['steps','done']],done:[['research','done'],['steps','done'],['ingest','done']]};return m[t.s]||[]}
 const AIST={done:['完了','go'],run:['実行中','run'],wait:['待ち','wait'],bad:['失敗','bad']};
 let gvB='proj',cHome=true;
-let gsel=null;
+let gsel=null,setTab='env',procF='all',gorder=['inbox','attn','proc'],porder=[],dragSrc=null;
+const RAILKEY='kanbo.mock.projects.rail';
 let mode='A2',cur='kanbo',mru=['kanbo','blog','chonai','hikkoshi'],pstate={},palSel=0,newType='dev';
 const P=id=>D.find(p=>p.id===id);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -218,7 +239,7 @@ const G={
 const GNAME={proj:'プロジェクト',inbox:'受信箱',attn:'全体で対応',env:'実行環境',mem:'覚えていること'};
 const MODES={A2:'案A改 左1列（全体＋プロジェクト）',A:'案A 左レール＋全体の列',B:'案B 上部タブ',C:'案C ホーム→プロジェクト'};
 const AIMS={
- A2:'外側の置き方：案Aの「全体の列」をなくし、左の1本の列に全体の項目（丸いアイコン：受信箱・要対応・実行環境・覚えていること）とプロジェクト（左上に「P」マークの角丸アイコン）を並べる。　狙い：列の幅は案Aのプロジェクト列のまま。選んだ項目の内容が右のメインに出る。件数はバッジで常に見える。',
+ A2:'外側の置き方：案Aの「全体の列」をなくし、左の1本の列に、上＝全体の項目（丸いアイコン：受信箱・要対応・処理状況）、中＝プロジェクト（左上に「P」マークの角丸アイコン）、下端＝設定（実行環境・覚えていること・通知を集約）を並べる。アイコンはD&Dで同じグループ内を並べ替え可（順番は保存）。　狙い：選んだ項目の内容が右のメインに出る。件数はバッジで常に見える（処理状況は実行中＝紫、失敗＝赤）。',
  A:'外側の置き方：左に「プロジェクト列」と「全体の列（受信箱・要対応・環境・覚えていること）」を常に表示。　狙い：全プロジェクトが常に見え、1クリックで切替。型ごとにパネル構成が変わる“司令室”。（型セレクタで切替を試せます）',
  B:'外側の置き方：上部タブで「プロジェクト／受信箱／全体で対応／実行環境／覚えていること」を別画面にする。　狙い：切替はキーボード中心（Ctrl+K）。本体は進み具合が一目で分かる列。「概要」タブで案Aのパネルも見られる。',
  C:'外側の置き方：全体のホームから各プロジェクトに入る。ホームに受信箱・要対応・環境・全体の記憶が並ぶ。　狙い：今日やること・待っていることだけ。迷わず次の一手に着手するための最小表示。'};
@@ -268,14 +289,60 @@ function viewA(){
    <div class="main">${head(p)}<div class="scroll">${dash(p)}</div></div>`;
 }
 const COLS=[['候補',['candidate']],['着手中',['running','waiting','failed']],['確認待ち',['review','merge','answer','draft']],['済み',['done']]];
+const PROC=[
+ {st:'run',p:'kanbo',task:'プロジェクト画面のUI案を作る',step:'ステップ3：コーディング',env:'local',el:'12分'},
+ {st:'run',p:'blog',task:'ビルドスクリプトをNode 22に更新',step:'ステップ2：ビルド確認',env:'wsl',el:'3分'},
+ {st:'run',p:'hikkoshi',task:'インターネット回線の移転費用を比較',step:'調査：事業者サイトの確認',env:'',el:'8分'},
+ {st:'run',p:'hikkoshi',task:'手続きチェックリストの下書き',step:'ステップ1：構成案',env:'',el:'1分'},
+ {st:'wait',sub:'承認待ち',p:'kanbo',task:'通知の重複を抑える',step:'確認待ち（差分の承認）',env:'local',el:'2時間'},
+ {st:'wait',sub:'承認待ち',p:'kanbo',task:'プロジェクト画面から文脈つきで秘書に指示',step:'取り込み待ち',env:'local',el:'1日'},
+ {st:'wait',sub:'依存待ち',p:'chonai',task:'参加人数の回答を集める',step:'ステップ2：班長の回答待ち',env:'',el:'2日'},
+ {st:'wait',sub:'依存待ち',p:'hikkoshi',task:'賃貸の解約通知期限を確認',step:'ステップ2：管理会社の回答待ち',env:'',el:'2日'},
+ {st:'fail',p:'kanbo',task:'SSE再接続時の取りこぼし修正',step:'ステップ3：テスト失敗',env:'local',el:'昨日'},
+ {st:'done',p:'kanbo',task:'READMEにインストール手順を追記',step:'取り込み',env:'local',el:'30分前'},
+ {st:'done',p:'blog',task:'RSSの出力を修正',step:'取り込み',env:'wsl',el:'昨日'},
+ {st:'done',p:'hikkoshi',task:'転出届の必要書類を調べる',step:'調査',env:'',el:'12/2'}];
+const PCAT=[['run','実行中','run'],['wait','待ち（承認待ち・依存待ち）','wait'],['fail','失敗','bad'],['done','最近終わったもの','go']];
+const procCounts=()=>{const c={run:0,wait:0,fail:0,done:0};PROC.forEach(r=>c[r.st]++);return c};
+function procView(){
+  const c=procCounts(),rows=PROC.filter(r=>procF==='all'||r.p===procF);
+  const sum=`<div class="sumrow">${PCAT.map(k=>`<div class="sum ${k[0]}"><small>${k[1]}</small><b>${c[k[0]]}</b></div>`).join('')}</div>`;
+  const pfs=`<div class="pfs"><button data-pf="all" class="${procF==='all'?'on':''}">すべて</button>${D.map(p=>`<button data-pf="${p.id}" class="${procF===p.id?'on':''}"><span class="pm2">P</span>${esc(p.name)} ${PROC.filter(r=>r.p===p.id).length}</button>`).join('')}</div>`;
+  const hdr='<div class="prow h"><span>プロジェクト</span><span>タスク</span><span>ステップ</span><span>実行環境</span><span>経過時間</span><span>状態</span></div>';
+  const secs=PCAT.map(k=>{const a=rows.filter(r=>r.st===k[0]);
+    return card(k[1],a.length?hdr+a.map(r=>{const e=ENVS.find(x=>x.id===r.env);return `<div class="prow"><span><a href="#" data-p="${r.p}"><span class="pm2">P</span>${esc(P(r.p).name)}</a></span><span>${esc(r.task)}</span><span>${esc(r.step)}</span><span>${e?esc(e.name):'<small>（実行環境なし）</small>'}</span><span>${esc(r.el)}${k[0]==='done'?'':''}</span><span><span class="pill ${k[2]}">${k[0]==='wait'?r.sub:k[0]==='run'?'実行中':k[0]==='fail'?'失敗':'完了'}</span></span></div>`}).join(''):'<div class="empty">なし</div>',k[0]==='fail'&&a.length?'urgent':'',a.length)}).join('');
+  return sum+pfs+`<div style="display:grid;gap:14px">${secs}</div>`;
+}
+function setView(){
+  const tabs=[['env','🖥 実行環境'],['mem','🧠 覚えていること'],['misc','🔔 通知・その他']];
+  const misc=card('通知（ダミー）',['確認待ちになったら通知する','失敗したら通知する','1日のまとめを朝に出す'].map((s,i)=>li(`<label><input type="checkbox" ${i<2?'checked':''}> ${s}</label>`)).join(''))+card('その他（ダミー）',li('表示テーマ','<select><option>システムに合わせる</option><option>ダーク</option><option>ライト</option></select>')+li('言語','<select><option>日本語</option></select>'));
+  const body=setTab==='env'?G.env():setTab==='mem'?G.mem():misc;
+  return `<div class="main"><div class="phead"><h1>⚙ 設定</h1><span class="pill">全体（プロジェクトの外）</span><p class="desc">全体の設定です。プロジェクトごとの設定（repo・実行環境・進め方の型）は、各プロジェクト画面の「⚙ 設定」にあります。</p></div>
+   <div class="scroll"><div class="setwrap"><div class="stabs">${tabs.map(t=>`<button data-stab="${t[0]}" class="${t[0]===setTab?'on':''}">${t[1]}</button>`).join('')}</div><div style="flex:1;min-width:0;max-width:860px;display:grid;gap:14px" id="gmain">${body}</div></div></div></div>`;
+}
+const GI={inbox:['📥','受信箱（未振り分け）'],attn:['🔔','全体で対応が要るもの'],proc:['⚡','処理状況（AIの処理）'],set:['⚙','設定']};
+function loadRail(){
+  try{const s=JSON.parse(localStorage.getItem(RAILKEY)||'{}');
+   if(Array.isArray(s.g))gorder=s.g.filter(k=>GI[k]&&k!=='set');
+   if(Array.isArray(s.p))porder=s.p.filter(id=>P(id))}catch(_){}
+  ['inbox','attn','proc'].forEach(k=>{if(!gorder.includes(k))gorder.push(k)});
+  D.forEach(p=>{if(!porder.includes(p.id))porder.push(p.id)});
+}
+function saveRail(){try{localStorage.setItem(RAILKEY,JSON.stringify({g:gorder,p:porder}))}catch(_){}}
 function viewA2(){
-  const gi=[['inbox','📥','受信箱（未振り分け）',INBOX.length],['attn','🔔','全体で対応が要るもの',gNeed().length+INBOX.length],['env','🖥','実行環境（共有）',0],['mem','🧠','覚えていること（全体）',0]];
-  const rail=`<div class="rail">${gi.map(g=>`<div class="ico g ${gsel===g[0]?'on':''}" data-gs="${g[0]}" title="${g[2]}">${g[1]}${g[3]?`<span class="badge">${g[3]}</span>`:''}</div>`).join('')}<div class="rsep"></div>
-   ${mru.map((id,i)=>{const q=P(id);const n=need(q).length;return `<div class="ico ${!gsel&&id===cur?'on':''}" data-p="${id}" title="プロジェクト：${esc(q.name)}（Alt+${i+1}）"><span class="pm">P</span>${esc(q.icon)}${n?`<span class="badge">${n}</span>`:''}<span class="n">${i<9?i+1:''}</span></div>`}).join('')}
-   <div class="ico" id="newp" title="新規プロジェクト">＋</div></div>`;
+  loadRail();
+  const gico=k=>{const n=k==='inbox'?INBOX.length:k==='attn'?gNeed().length+INBOX.length:0,c=procCounts();
+    const b=k==='proc'?(c.fail?`<span class="badge bad">${c.fail}</span>`:'')+(c.run?`<span class="badge run">${c.run}</span>`:''):(n?`<span class="badge">${n}</span>`:'');
+    return `<div class="ico g ${gsel===k?'on':''}" ${k==='set'?'':`draggable="true" data-grp="g" data-key="${k}"`} data-gs="${k}" title="${GI[k][1]}">${GI[k][0]}${b}</div>`};
+  const rail=`<div class="rail rail2"><div class="rg">${gorder.map(gico).join('')}</div><div class="rsep2"></div>
+   <div class="rg pj">${porder.map((id,i)=>{const q=P(id);const n=need(q).length;return `<div class="ico ${!gsel&&id===cur?'on':''}" draggable="true" data-grp="p" data-key="${id}" data-p="${id}" title="プロジェクト：${esc(q.name)}（Alt+${i+1}）"><span class="pm">P</span>${esc(q.icon)}${n?`<span class="badge">${n}</span>`:''}<span class="n">${i<9?i+1:''}</span></div>`}).join('')}
+   <div class="ico" id="newp" title="新規プロジェクト">＋</div></div>
+   <div class="rg bt">${gico('set')}</div></div>`;
+  if(gsel==='set')return `${rail}${setView()}`;
+  if(gsel==='proc')return `${rail}<div class="main"><div class="phead"><h1>⚡ 処理状況</h1><span class="pill">全体（すべてのプロジェクト）</span><p class="desc">すべてのプロジェクトのAIの処理を一覧にします（ダミーデータ）。</p></div><div class="scroll"><div style="max-width:1100px" id="gmain">${procView()}</div></div></div>`;
   if(gsel){
-    const g=gi.find(x=>x[0]===gsel);
-    return `${rail}<div class="main"><div class="phead"><h1>${g[1]} ${g[2].replace(/（.*）/,'')}</h1><span class="pill">全体（プロジェクトの外）</span></div><div class="scroll"><div style="max-width:860px;display:grid;gap:14px" id="gmain">${G[gsel]()}</div></div></div>`;
+    const g=GI[gsel];
+    return `${rail}<div class="main"><div class="phead"><h1>${g[0]} ${g[1].replace(/（.*）/,'')}</h1><span class="pill">全体（プロジェクトの外）</span></div><div class="scroll"><div style="max-width:860px;display:grid;gap:14px" id="gmain">${G[gsel]()}</div></div></div>`;
   }
   const p=P(cur);
   return `${rail}<div class="main">${head(p)}<div class="scroll">${dash(p)}</div></div>`;
@@ -334,7 +401,9 @@ document.addEventListener('click',e=>{
   if(t.id==='home'){save();cHome=true;render();return}
   if(c('[data-assign]')){const row=c('.li'),v=row.querySelector('select').value;if(!v)return;const id=c('[data-assign]').dataset.assign,i=INBOX.findIndex(x=>x.id===id);P(v).tasks.unshift({t:INBOX[i].t,s:'candidate'});INBOX.splice(i,1);save();render();return}
   if(c('[data-gs]')){save();gsel=c('[data-gs]').dataset.gs;render();return}
-  if(c('[data-g]')){e.preventDefault();const g=c('[data-g]').dataset.g;save();if(mode==='A2')gsel=g;else if(mode==='B')gvB=g;else if(mode==='C')cHome=true;render();return}
+  if(c('[data-g]')){e.preventDefault();const g=c('[data-g]').dataset.g;save();if(mode==='A2'){gsel='set';setTab=g}else if(mode==='B')gvB=g;else if(mode==='C')cHome=true;render();return}
+  if(c('[data-stab]')){save();setTab=c('[data-stab]').dataset.stab;render();return}
+  if(c('[data-pf]')){procF=c('[data-pf]').dataset.pf;render();return}
   if(c('[data-gv]')){save();gvB=c('[data-gv]').dataset.gv;render();return}
   if(c('select'))return;
   if(c('[data-m]')){save();mode=c('[data-m]').dataset.m;render();return}
@@ -358,7 +427,7 @@ document.addEventListener('change',e=>{if(e.target.id==='typesel'){save();P(cur)
 document.addEventListener('input',e=>{if(e.target.id==='palq'){palSel=0;palRender()}});
 document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();document.getElementById('pal').hidden?palOpen():palClose();return}
-  if(e.altKey&&/^[1-9]$/.test(e.key)){const id=mru[+e.key-1];if(id){e.preventDefault();switchTo(id)}return}
+  if(e.altKey&&/^[1-9]$/.test(e.key)){const id=(mode==='A2'?porder:mru)[+e.key-1];if(id){e.preventDefault();switchTo(id)}return}
   if(!document.getElementById('pal').hidden){
     const l=palList();
     if(e.key==='Escape')palClose();
@@ -367,6 +436,32 @@ document.addEventListener('keydown',e=>{
     else if(e.key==='Enter'){e.preventDefault();if(l[palSel]){palClose();switchTo(l[palSel].id)}else modalOpen()}
   }else if(e.key==='Escape')document.getElementById('modal').hidden=true;
 });
+// アイコンのD&D並べ替え（同じグループの中だけ）
+function dropPos(e,el){const r=el.getBoundingClientRect();return e.clientY<r.top+r.height/2?'before':'after'}
+function clearIns(){document.querySelectorAll('.ins-before,.ins-after').forEach(x=>x.classList.remove('ins-before','ins-after'))}
+document.addEventListener('dragstart',e=>{
+  const el=e.target.closest&&e.target.closest('.ico[data-grp]');if(!el)return;
+  dragSrc={grp:el.dataset.grp,key:el.dataset.key};
+  if(e.dataTransfer){e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',dragSrc.key)}
+  setTimeout(()=>el.classList.add('dragging'),0);
+});
+document.addEventListener('dragover',e=>{
+  if(!dragSrc)return;
+  const el=e.target.closest&&e.target.closest('.ico[data-grp]');
+  if(!el||el.dataset.grp!==dragSrc.grp||el.dataset.key===dragSrc.key){clearIns();return}
+  e.preventDefault();clearIns();el.classList.add('ins-'+dropPos(e,el));
+});
+document.addEventListener('drop',e=>{
+  if(!dragSrc)return;
+  const el=e.target.closest&&e.target.closest('.ico[data-grp]');
+  if(!el||el.dataset.grp!==dragSrc.grp||el.dataset.key===dragSrc.key){clearIns();return}
+  e.preventDefault();
+  const arr=dragSrc.grp==='g'?gorder:porder,pos=dropPos(e,el),from=dragSrc.key;
+  arr.splice(arr.indexOf(from),1);
+  arr.splice(arr.indexOf(el.dataset.key)+(pos==='after'?1:0),0,from);
+  dragSrc=null;saveRail();save();render();
+});
+document.addEventListener('dragend',()=>{dragSrc=null;clearIns();document.querySelectorAll('.dragging').forEach(x=>x.classList.remove('dragging'))});
 const hh=location.hash.replace('#','');if(MODES[hh])mode=hh;
 render();
 </script>
