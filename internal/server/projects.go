@@ -22,6 +22,9 @@ func (s *Server) projectRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/projects/{id}/chat", s.sendChat)
 	mux.HandleFunc("DELETE /api/projects/{id}/chat", s.clearChat)
 	mux.HandleFunc("POST /api/projects/{id}/instruct", s.instruct)
+	mux.HandleFunc("GET /api/projects/{id}/activity", s.projectActivity)
+	mux.HandleFunc("GET /api/nav", s.getNav)
+	mux.HandleFunc("PUT /api/nav/order", s.saveNavOrder)
 	mux.HandleFunc("PUT /api/candidates/{id}", s.updateCandidate)
 	mux.HandleFunc("DELETE /api/candidates/{id}", s.deleteCandidate)
 	mux.HandleFunc("POST /api/candidates/{id}/move", s.moveCandidate)
@@ -47,7 +50,7 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 	for _, e := range envs {
 		names = append(names, env{e.ID, e.Name})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"projects": projects, "environments": names})
+	writeJSON(w, http.StatusOK, map[string]any{"projects": projects, "environments": names, "kinds": store.ProjectKinds()})
 }
 
 func (s *Server) saveProject(w http.ResponseWriter, r *http.Request) {
@@ -278,4 +281,43 @@ func projectInstruction(p store.Project, envName, text string) string {
 	}
 	b.WriteString("\n\n指示:\n" + text)
 	return b.String()
+}
+
+// getNav returns the items of the left-hand column in the user's order (projects and the items outside any
+// project alike), and the kinds a project can have.
+func (s *Server) getNav(w http.ResponseWriter, r *http.Request) {
+	items, err := s.Store.NavOrder(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "kinds": store.ProjectKinds()})
+}
+
+// saveNavOrder stores the order the user dragged the left-hand column into.
+func (s *Server) saveNavOrder(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Items []string `json:"items"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	items, err := s.Store.SaveNavOrder(r.Context(), in.Items)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.Hub.Notify()
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// projectActivity lists the AI's work on the project's tasks: steps running, waiting, failed or waiting
+// for approval.
+func (s *Server) projectActivity(w http.ResponseWriter, r *http.Request) {
+	a, err := s.Store.ProjectActivity(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"activity": a})
 }

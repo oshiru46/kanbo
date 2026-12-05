@@ -100,3 +100,42 @@ func TestProjectInstruction(t *testing.T) {
 		t.Errorf("candidates: %+v", got.Candidates)
 	}
 }
+
+func TestNavAndActivityEndpoints(t *testing.T) {
+	_, h := newTestServer(t)
+	w := do(h, "POST", "/api/projects", `{"name":"Kanbo","kind":"dev"}`, jsonCT)
+	var made struct {
+		Project store.Project `json:"project"`
+	}
+	if json.Unmarshal(w.Body.Bytes(), &made); w.Code != http.StatusOK || made.Project.Kind != "dev" {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	pid := made.Project.ID
+	if w := do(h, "POST", "/api/projects", `{"name":"X","kind":"bogus"}`, jsonCT); w.Code != http.StatusBadRequest {
+		t.Errorf("bad kind: %d", w.Code)
+	}
+	if w := do(h, "GET", "/api/projects", "", nil); !strings.Contains(w.Body.String(), `"kinds":[`) {
+		t.Errorf("kinds missing: %s", w.Body.String())
+	}
+
+	w = do(h, "GET", "/api/nav", "", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"id":"p:`+pid+`"`) || !strings.Contains(w.Body.String(), `"id":"g:inbox"`) {
+		t.Fatalf("nav: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(h, "PUT", "/api/nav/order", `{"items":["p:`+pid+`","g:tasks"]}`, jsonCT); w.Code != http.StatusOK || !strings.HasPrefix(w.Body.String(), `{"items":[{"id":"p:`+pid+`"`) {
+		t.Errorf("order: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(h, "GET", "/api/nav", "", nil); !strings.HasPrefix(w.Body.String(), `{"items":[{"id":"p:`+pid+`"`) {
+		t.Errorf("order not kept: %s", w.Body.String())
+	}
+	if w := do(h, "PUT", "/api/nav/order", `{"items":["p:nothing"]}`, jsonCT); w.Code != http.StatusBadRequest {
+		t.Errorf("unknown item: %d", w.Code)
+	}
+
+	if w := do(h, "GET", "/api/projects/"+pid+"/activity", "", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"tasks":[]`) {
+		t.Errorf("activity: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(h, "GET", "/api/projects/proj_none/activity", "", nil); w.Code != http.StatusNotFound {
+		t.Errorf("unknown project: %d", w.Code)
+	}
+}

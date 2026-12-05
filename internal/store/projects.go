@@ -20,7 +20,9 @@ type Project struct {
 	// Repo is where the project's repository is, as a path in the environment; empty when it has none.
 	Repo string `json:"repo"`
 	// EnvID is the environment the project's coding steps run in; empty leaves that to the rules.
-	EnvID      string      `json:"environment_id"`
+	EnvID string `json:"environment_id"`
+	// Kind is how the project's work is done (see ProjectKinds); it decides which tabs and panels the screen shows.
+	Kind       string      `json:"kind"`
 	CreatedAt  int64       `json:"created_at"`
 	Candidates []Candidate `json:"candidates"`
 }
@@ -115,13 +117,13 @@ func getCandidate(ctx context.Context, q querier, id string) (Candidate, error) 
 func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 	out := []Project{}
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT id,name,description,repo,env_id,created_at FROM projects ORDER BY name COLLATE NOCASE, created_at`)
+		rows, err := tx.QueryContext(ctx, `SELECT id,name,description,repo,env_id,kind,created_at FROM projects ORDER BY name COLLATE NOCASE, created_at`)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			var p Project
-			if err := rows.Scan(&p.ID, &p.Name, &p.Description, &p.Repo, &p.EnvID, &p.CreatedAt); err != nil {
+			if err := rows.Scan(&p.ID, &p.Name, &p.Description, &p.Repo, &p.EnvID, &p.Kind, &p.CreatedAt); err != nil {
 				rows.Close()
 				return err
 			}
@@ -144,7 +146,10 @@ func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 // a request can name a project.
 func (s *Store) SaveProject(ctx context.Context, p Project) (Project, error) {
 	p.Name, p.Description, p.Repo, p.EnvID = strings.TrimSpace(p.Name), strings.TrimSpace(p.Description), strings.TrimSpace(p.Repo), strings.TrimSpace(p.EnvID)
+	p.Kind = strings.TrimSpace(p.Kind)
 	switch {
+	case p.Kind != "" && !validProjectKind(p.Kind):
+		return p, fmt.Errorf("%w: unknown kind of project", ErrBadInput)
 	case p.Name == "" || len([]rune(p.Name)) > 60:
 		return p, fmt.Errorf("%w: a project needs a name of at most 60 characters", ErrBadInput)
 	case len([]rune(p.Description)) > 2000:
@@ -164,19 +169,22 @@ func (s *Store) SaveProject(ctx context.Context, p Project) (Project, error) {
 			}
 		}
 		if p.ID == "" {
+			if p.Kind == "" {
+				p.Kind = KindOther
+			}
 			p.ID, p.CreatedAt = newID("proj"), nowMS()
-			_, err := tx.ExecContext(ctx, `INSERT INTO projects(id,name,description,repo,env_id,created_at) VALUES(?,?,?,?,?,?)`, p.ID, p.Name, p.Description, p.Repo, p.EnvID, p.CreatedAt)
+			_, err := tx.ExecContext(ctx, `INSERT INTO projects(id,name,description,repo,env_id,kind,created_at) VALUES(?,?,?,?,?,?,?)`, p.ID, p.Name, p.Description, p.Repo, p.EnvID, p.Kind, p.CreatedAt)
 			p.Candidates = []Candidate{}
 			return err
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE projects SET name=?, description=?, repo=?, env_id=? WHERE id=?`, p.Name, p.Description, p.Repo, p.EnvID, p.ID)
+		res, err := tx.ExecContext(ctx, `UPDATE projects SET name=?, description=?, repo=?, env_id=?, kind=COALESCE(NULLIF(?,''),kind) WHERE id=?`, p.Name, p.Description, p.Repo, p.EnvID, p.Kind, p.ID) // no kind in the update (an older client): keep it
 		if err != nil {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return ErrNotFound
 		}
-		if err := tx.QueryRowContext(ctx, `SELECT created_at FROM projects WHERE id=?`, p.ID).Scan(&p.CreatedAt); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT created_at, kind FROM projects WHERE id=?`, p.ID).Scan(&p.CreatedAt, &p.Kind); err != nil {
 			return err
 		}
 		p.Candidates, err = listCandidates(ctx, tx, p.ID)
@@ -196,6 +204,9 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 			return ErrNotFound
 		}
 		if _, err = tx.ExecContext(ctx, `DELETE FROM project_chat WHERE project_id=?`, id); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `DELETE FROM nav_order WHERE item=?`, NavProject+id); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM candidates WHERE project_id=?`, id)

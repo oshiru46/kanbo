@@ -227,6 +227,10 @@ CREATE TABLE IF NOT EXISTS candidates (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS candidates_project ON candidates(project_id, position);
+CREATE TABLE IF NOT EXISTS nav_order (
+  item TEXT PRIMARY KEY,
+  position INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS project_chat (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id TEXT NOT NULL,
@@ -304,6 +308,7 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"steps", "merge_from", "TEXT NOT NULL DEFAULT ''"},
 	{"steps", "merge_to", "TEXT NOT NULL DEFAULT ''"},
 	{"steps", "resumes", "INTEGER NOT NULL DEFAULT 0"},
+	{"projects", "kind", "TEXT NOT NULL DEFAULT 'other'"},
 }
 
 func migrate(db *sql.DB) error {

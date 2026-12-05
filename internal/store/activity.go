@@ -1,0 +1,110 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"sort"
+)
+
+// The AI's work on a project: the steps of the tasks that belong to it. A task belongs to a project when
+// one of the project's candidates was started as it (or as the request that became it).
+
+// ActivityStep is a step as the processing tab lists it.
+type ActivityStep struct {
+	ID         string `json:"id"`
+	Seq        int    `json:"seq"`
+	Kind       string `json:"kind"`
+	Title      string `json:"title"`
+	State      string `json:"state"`
+	Error      string `json:"error"`
+	EnvID      string `json:"environment_id"`
+	Repo       string `json:"repo"`
+	Branch     string `json:"branch"`
+	Landed     string `json:"landed"`
+	StartedAt  int64  `json:"started_at"`
+	FinishedAt int64  `json:"finished_at"`
+}
+
+type ActivityTask struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	State     string `json:"state"`
+	UpdatedAt int64  `json:"updated_at"`
+	// Counts are the task's current steps by state.
+	Counts map[string]int `json:"counts"`
+	Steps  []ActivityStep `json:"steps"`
+}
+
+type ProjectActivity struct {
+	ProjectID string `json:"project_id"`
+	// Counts are the steps of all the project's tasks by state (queued, running, approval, failed, ...), and
+	// "active" is the number of steps that are queued, running or waiting for approval.
+	Counts map[string]int `json:"counts"`
+	// Tasks are the project's tasks that have steps: those with work going on or waiting first, then the
+	// others, newest first.
+	Tasks []ActivityTask `json:"tasks"`
+}
+
+const maxActivityTasks = 100
+
+// ProjectActivity returns the state of the AI's work on the project's tasks.
+func (s *Store) ProjectActivity(ctx context.Context, projectID string) (ProjectActivity, error) {
+	a := ProjectActivity{ProjectID: projectID, Counts: map[string]int{}, Tasks: []ActivityTask{}}
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM projects WHERE id=?`, projectID).Scan(&n); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrNotFound
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT t.id, t.title, t.state, t.updated_at, t.plan_rev FROM tasks t WHERE t.plan_rev>0 AND t.id IN (
+			SELECT COALESCE(NULLIF(c.task_id,''), (SELECT e.task_id FROM events e WHERE e.id=c.event_id)) FROM candidates c WHERE c.project_id=?)
+			ORDER BY t.updated_at DESC, t.id DESC`, projectID)
+		if err != nil {
+			return err
+		}
+		var revs []int
+		for rows.Next() {
+			var t ActivityTask
+			var rev int
+			if err := rows.Scan(&t.ID, &t.Title, &t.State, &t.UpdatedAt, &rev); err != nil {
+				rows.Close()
+				return err
+			}
+			a.Tasks, revs = append(a.Tasks, t), append(revs, rev)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for i := range a.Tasks {
+			t := &a.Tasks[i]
+			t.Counts, t.Steps = map[string]int{}, []ActivityStep{}
+			steps, err := listSteps(ctx, tx, t.ID, revs[i])
+			if err != nil {
+				return err
+			}
+			for _, st := range steps {
+				t.Counts[st.State]++
+				a.Counts[st.State]++
+				switch st.State {
+				case StepQueued, StepRunning, StepApproval:
+					a.Counts["active"]++
+				}
+				t.Steps = append(t.Steps, ActivityStep{ID: st.ID, Seq: st.Seq, Kind: st.Kind, Title: st.Title, State: st.State, Error: st.Error,
+					EnvID: st.EnvID, Repo: st.Repo, Branch: st.Branch, Landed: st.Landed, StartedAt: st.StartedAt, FinishedAt: st.FinishedAt})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return a, err
+	}
+	live := func(t ActivityTask) bool {
+		return t.Counts[StepQueued]+t.Counts[StepRunning]+t.Counts[StepApproval]+t.Counts[StepFailed] > 0
+	}
+	sort.SliceStable(a.Tasks, func(i, j int) bool { return live(a.Tasks[i]) && !live(a.Tasks[j]) })
+	if len(a.Tasks) > maxActivityTasks {
+		a.Tasks = a.Tasks[:maxActivityTasks]
+	}
+	return a, nil
+}
