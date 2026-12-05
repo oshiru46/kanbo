@@ -769,13 +769,20 @@ async function loadProjects() {
 // Tasks of candidates that wait for the human are answered in the project screen itself: their detail is kept here.
 const inlineTask = {}, inlineDraft = {};
 async function loadInlineTasks() {
-  const ids = projectData.projects.flatMap(p => p.candidates).filter(c => c.task_id && NEEDS_ME.includes(c.task_state)).map(c => c.task_id);
+  const ids = [...new Set([
+    ...projectData.projects.flatMap(p => p.candidates).filter(c => c.task_id && NEEDS_ME.includes(c.task_state)).map(c => c.task_id),
+    ...Object.values(projAct).flatMap(a => a.tasks).filter(t => NEEDS_ME.includes(t.state)).map(t => t.id)])];
   for (const k of Object.keys(inlineTask)) if (!ids.includes(k)) delete inlineTask[k];
   await Promise.all(ids.map(async id => { try { inlineTask[id] = await api('GET', '/api/tasks/' + encodeURIComponent(id)); } catch { delete inlineTask[id]; } }));
 }
-function inlineBlock(c) {
-  const d = c.task_id && NEEDS_ME.includes(c.task_state) ? inlineTask[c.task_id] : null;
-  if (!d) return '';
+const inlineBlock = c => c.task_id && NEEDS_ME.includes(c.task_state) ? inlineBlockOf(c.task_id) : '';
+// Steps of the task that wait for the human's go-ahead or answer, shown where the task is shown.
+const inlineSteps = tid => (state.waiting_steps || []).filter(w => w.task_id === tid).map(w => `<div class="notice warn" style="margin-top:8px"><div><b>${esc(w.title)}</b></div>
+  ${w.question ? stepQuestion(w.id, w.question) : (w.operations || []).length ? opsAsked(w.operations) : `<small class="body">${esc(w.environment_name || '')} ${esc(w.repo || '')}</small>`}
+  ${w.question ? '' : `<div class="row" style="margin-top:6px"><button class="primary" data-step-allow="${esc(w.id)}">${w.action === 'config' ? '設定を変える' : '実行する'}</button><button data-step-refuse="${esc(w.id)}">見送る</button></div>`}</div>`).join('');
+function inlineBlockOf(tid) {
+  const d = inlineTask[tid];
+  if (!d) return inlineSteps(tid);
   const t = d.task, dr = inlineDraft[t.id] || (inlineDraft[t.id] = { answer: '', draft: null });
   let h = '';
   if (t.state === 'waiting_human') {
@@ -791,7 +798,7 @@ function inlineBlock(c) {
   } else if (t.state === 'failed') {
     h = `<div class="notice bad">実行に失敗しました：${esc(t.last_error)}</div><div class="row"><button data-pc-retry>もう一度実行する</button></div>`;
   }
-  return `<div data-pc="${esc(t.id)}" style="margin-top:8px">${h}</div>`;
+  return `<div data-pc="${esc(t.id)}" style="margin-top:8px">${h}</div>` + inlineSteps(t.id);
 }
 function candidateCard(c, i, n) {
   if (editingCand === c.id) return `
@@ -926,12 +933,13 @@ const DEFAULT_KIND = { id: 'other', label: 'その他', tabs: ['overview', 'boar
 const kindOf = p => (projectData.kinds || []).find(k => k.id === p.kind) || DEFAULT_KIND;
 const actOf = id => projAct[id] || { counts: {}, tasks: [] };
 const taskLine = t => `<div class="li">${pill(TASK_STATE[t.state] || [t.state, ''])}<span style="flex:1;min-width:0;overflow-wrap:anywhere">${esc(t.title)}</span><button data-open-task="${esc(t.id)}">開く</button></div>`;
+const needsLine = t => `<div style="margin-bottom:10px">${taskLine(t)}${inlineBlockOf(t.id)}</div>`;
 const panelCard = (title, body, n) => `<div class="panel"><h3>${title}${n == null ? '' : ` <span class="pill">${n}</span>`}</h3>${body || '<small>なし</small>'}</div>`;
 const taskPanel = (title, list) => panelCard(title, list.slice(0, 8).map(taskLine).join('') + (list.length > 8 ? `<small>ほか${list.length - 8}件</small>` : ''), list.length);
 const stepsOf = a => a.tasks.flatMap(t => t.steps.map(s => ({ ...s, task: t })));
 // Panels that need data the app does not keep yet (schedule, people, topics, findings, sources, due, decisions) are left out.
 const PANELS = {
-  needs: (p, a) => taskPanel('あなたの番', a.tasks.filter(t => NEEDS_ME.includes(t.state))),
+  needs: (p, a) => { const l = a.tasks.filter(t => NEEDS_ME.includes(t.state)); return panelCard('あなたの番', l.slice(0, 8).map(needsLine).join('') + (l.length > 8 ? `<small>ほか${l.length - 8}件</small>` : ''), l.length); },
   tasks: (p, a) => panelCard('タスク', Object.entries(a.tasks.reduce((m, t) => (m[t.state] = (m[t.state] || 0) + 1, m), {})).map(([s, n]) => `<div class="li">${pill(TASK_STATE[s] || [s, ''])}<b>${n}</b></div>`).join(''), a.tasks.length),
   active: (p, a) => taskPanel('進行中', a.tasks.filter(t => t.state === 'running' || t.state === 'triaged')),
   devActive: (p, a) => taskPanel('進行中の実装', a.tasks.filter(t => t.state === 'running' || t.state === 'triaged')),
@@ -1048,7 +1056,7 @@ $('#projectList').addEventListener('click', e => {
   const unpic = has('[data-instruct-unpic]');
   if (unpic) { instrOf(project.dataset.project).pics.splice(+unpic.dataset.instructUnpic, 1); renderProjects(); return; }
   if (!has('[data-project-delete]') && deletingProject) deletingProject = null;
-  if (cand) {
+  {
     const pc = has('[data-pc]');
     if (pc) {
       const tid = pc.dataset.pc, base = '/api/tasks/' + encodeURIComponent(tid), dr = inlineDraft[tid] || (inlineDraft[tid] = { answer: '', draft: null });
@@ -1062,6 +1070,8 @@ $('#projectList').addEventListener('click', e => {
       if (ap) { const ta = pc.querySelector('[data-pc-draft]'); return run(api('POST', base + '/approve', { draft: ta ? ta.value : '', keep_open: 'keep' in ap.dataset }).then(() => { delete inlineDraft[tid]; })); }
       return;
     }
+  }
+  if (cand) {
     const id = cand.dataset.cand, url = '/api/candidates/' + encodeURIComponent(id), c = projectData.projects.flatMap(p => p.candidates).find(c => c.id === id);
     if (!c) return;
     if (has('[data-cand-start]')) return run(api('POST', url + '/start', {}));
