@@ -148,7 +148,7 @@ func TestPlanRunsPartsThenFinal(t *testing.T) {
 		t.Fatalf("input of the final step: %+v", fin)
 	}
 	task := h.onlyTask()
-	if task.State != store.TaskAwaitingApproval || task.Research != "3つの結果のまとめ" || task.Summary != "Bが最適です。" || task.Category != "research" {
+	if task.State != store.TaskDone || task.Research != "3つの結果のまとめ" || task.Summary != "Bが最適です。" || task.Category != "research" {
 		t.Fatalf("task: %+v", task)
 	}
 	if h.llm.calls[2].Model != "work-model" {
@@ -188,7 +188,7 @@ func TestFailedPartsSkipDependents(t *testing.T) {
 	if got := strings.Join(states, " "); got != "failed skipped done failed" {
 		t.Fatalf("states given to the final step: %s", got)
 	}
-	if task := h.onlyTask(); task.State != store.TaskAwaitingApproval || task.Research != "分かった範囲のまとめ" {
+	if task := h.onlyTask(); task.State != store.TaskDone || task.Research != "分かった範囲のまとめ" {
 		t.Fatalf("task: %+v", task)
 	}
 }
@@ -233,7 +233,7 @@ func TestSourceChangeDuringPlanStartsNewRound(t *testing.T) {
 	h.drainAll()
 
 	d := h.detail(h.onlyTask().ID)
-	if d.Task.State != store.TaskAwaitingApproval || d.Task.Research != "税込みで作り直し" || len(d.Sources) != 2 || d.Task.PlanRev != 2 {
+	if d.Task.State != store.TaskDone || d.Task.Research != "税込みで作り直し" || len(d.Sources) != 2 || d.Task.PlanRev != 2 {
 		t.Fatalf("task: %+v sources=%d", d.Task, len(d.Sources))
 	}
 	if got := stepSummary(h.steps()); got != "answer:調査と回答=done" {

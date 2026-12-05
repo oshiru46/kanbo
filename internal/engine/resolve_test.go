@@ -74,7 +74,7 @@ func resolveAndTakeIn(t *testing.T, manual bool) {
 	if merges := mustGit(t, repo, "log", "--merges", "--format=%s"); !strings.Contains(merges, "衝突を解消") {
 		t.Errorf("the merge must be a commit of its own: %q", merges)
 	}
-	if h.onlyTask().State != store.TaskAwaitingApproval {
+	if h.onlyTask().State != store.TaskDone {
 		t.Errorf("task: %s", h.onlyTask().State)
 	}
 }

@@ -334,13 +334,11 @@ func (s *Server) reply(w http.ResponseWriter, r *http.Request) {
 func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Draft string `json:"draft"`
-		// KeepOpen leaves the task on the list as the human's own to-do instead of finishing it.
-		KeepOpen bool `json:"keep_open"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if err := s.Store.ApproveTask(r.Context(), r.PathValue("id"), in.Draft, in.KeepOpen); err != nil {
+	if err := s.Store.ApproveTask(r.Context(), r.PathValue("id"), in.Draft); err != nil {
 		writeErr(w, err)
 		return
 	}

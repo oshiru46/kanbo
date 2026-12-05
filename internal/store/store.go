@@ -29,7 +29,8 @@ const (
 	TaskRunning          = "running"
 	TaskWaitingHuman     = "waiting_human"
 	TaskAwaitingApproval = "awaiting_approval"
-	// TaskTodo: the human confirmed the secretary's work, and what remains is for the human to do.
+	// TaskAwaitingApproval: the secretary wrote a reply draft, and the human decides whether to accept it.
+	// TaskTodo: the secretary's work is over, and what remains is for the human to do.
 	TaskTodo   = "todo"
 	TaskDone   = "done"
 	TaskFailed = "failed"
@@ -50,12 +51,13 @@ const (
 
 var allowedTransitions = map[string][]string{
 	TaskTriaged:          {TaskRunning},
-	TaskRunning:          {TaskRunning, TaskTriaged, TaskWaitingHuman, TaskAwaitingApproval, TaskFailed},
+	TaskRunning:          {TaskRunning, TaskTriaged, TaskWaitingHuman, TaskAwaitingApproval, TaskTodo, TaskDone, TaskFailed},
 	TaskWaitingHuman:     {TaskTriaged},
-	TaskAwaitingApproval: {TaskTriaged, TaskTodo, TaskDone},
+	TaskAwaitingApproval: {TaskTriaged, TaskDone},
 	TaskTodo:             {TaskTriaged, TaskDone},
 	TaskFailed:           {TaskTriaged},
-	TaskDone:             {},
+	// A finished task is reopened by a new instruction from the human, or by work on its branch.
+	TaskDone: {TaskTriaged},
 }
 
 const schema = `
@@ -324,6 +326,12 @@ func migrate(db *sql.DB) error {
 				return err
 			}
 		}
+	}
+	// Work without a reply draft used to wait for a confirmation that no longer exists (see SaveWorkResult):
+	// what is still waiting for it goes where it would go today.
+	if _, err := db.Exec(`UPDATE tasks SET state=CASE WHEN user_action<>0 THEN ? ELSE ? END WHERE state=? AND draft=''`,
+		TaskTodo, TaskDone, TaskAwaitingApproval); err != nil {
+		return err
 	}
 	return nil
 }
@@ -740,7 +748,9 @@ type WorkResult struct {
 }
 
 // SaveWorkResult stores the secretary's output and hands the task to the human:
-// waiting_human when there is a question, awaiting_approval otherwise.
+// waiting_human when there is a question, awaiting_approval when there is a reply draft to accept.
+// With neither there is nothing for the human to decide: the task is done (a later instruction reopens it),
+// or a to-do when the secretary says work of the human's own remains.
 // basedOn lists the source events the work read. If the task's sources changed in the meantime
 // (a message was added or split off), the result is kept as a previous result and the work is queued again.
 // A non-empty Title replaces the task's title, so it follows the task as messages are added.
@@ -781,6 +791,10 @@ func (s *Store) SaveWorkResult(ctx context.Context, id string, r WorkResult, bas
 			to, question = TaskTriaged, ""
 		} else if question != "" {
 			to = TaskWaitingHuman
+		} else if draft == "" && r.UserAction {
+			to = TaskTodo
+		} else if draft == "" {
+			to = TaskDone
 		}
 		if _, err := transition(ctx, tx, id, to); err != nil {
 			return err
@@ -804,6 +818,12 @@ func (s *Store) SaveWorkResult(ctx context.Context, id string, r WorkResult, bas
 			return logActivity(ctx, tx, "task_requeued", id, "作業中に元のメッセージが変わったため再実行", now)
 		}
 		text := "確認待ちになりました"
+		switch to {
+		case TaskDone:
+			text = "完了しました"
+		case TaskTodo:
+			text = "秘書の作業が終わりました。あなたの作業が残っています"
+		}
 		if question != "" {
 			text = "秘書から質問があります"
 			if _, err := tx.ExecContext(ctx, `INSERT INTO task_messages(task_id,who,text,at) VALUES(?,?,?,?)`, id, "secretary", question, now); err != nil {
@@ -855,16 +875,18 @@ func (s *Store) ReplyToTask(ctx context.Context, id, text string, agent *string)
 	})
 }
 
-// ApproveTask records that the human accepted the secretary's work, with the draft as finally edited.
-// Nothing is sent anywhere. With keepOpen the task stays on the list as the human's own to-do
-// until CompleteTask; otherwise it is done.
-func (s *Store) ApproveTask(ctx context.Context, id, draft string, keepOpen bool) error {
+// ApproveTask records that the human accepted the secretary's reply draft, as finally edited, and finishes
+// the task. Nothing is sent anywhere.
+func (s *Store) ApproveTask(ctx context.Context, id, draft string) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		to, text := TaskDone, "人間が承認しました"
-		if keepOpen {
-			to, text = TaskTodo, "人間が確認し、やることとして残しました"
+		t, err := getTask(ctx, tx, id)
+		if err != nil {
+			return err
 		}
-		if _, err := transition(ctx, tx, id, to); err != nil {
+		if t.State != TaskAwaitingApproval {
+			return fmt.Errorf("%w: only a reply draft waiting for approval can be approved (state %s)", ErrBadState, t.State)
+		}
+		if _, err := transition(ctx, tx, id, TaskDone); err != nil {
 			return err
 		}
 		now := nowMS()
@@ -877,7 +899,7 @@ func (s *Store) ApproveTask(ctx context.Context, id, draft string, keepOpen bool
 		if err := indexTask(ctx, tx, id); err != nil {
 			return err
 		}
-		return logActivity(ctx, tx, "task_approved", id, text, now)
+		return logActivity(ctx, tx, "task_approved", id, "人間が承認しました", now)
 	})
 }
 

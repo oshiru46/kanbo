@@ -250,8 +250,8 @@ func TestDueAndTodoEndpoints(t *testing.T) {
 	if err := st.SaveWorkResult(ctx, task.ID, store.WorkResult{Research: "ok", Due: "2027-03-01", UserAction: true}, []string{ev.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if got := code("POST", base+"/approve", `{"draft":"","keep_open":true}`); got != http.StatusOK {
-		t.Fatalf("approve and keep: %d", got)
+	if got := code("POST", base+"/approve", `{"draft":""}`); got != http.StatusConflict {
+		t.Fatalf("approve without a reply draft: %d, want 409", got)
 	}
 	got, _ := st.GetTask(ctx, task.ID)
 	if got.State != store.TaskTodo || got.Due != "2027-03-08" || got.DueTentative || !got.UserAction {
