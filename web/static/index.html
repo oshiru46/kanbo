@@ -123,6 +123,7 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
 <div id="main">
 <header>
   <h1 id="where"></h1>
+  <div id="whereMeta" class="phead" style="flex-wrap:nowrap;min-width:0;overflow:hidden"></div>
   <div class="spacer"></div>
   <span id="err"></span>
   <span class="pill" id="conn">接続中…</span>
@@ -635,6 +636,7 @@ async function loadStepLog() {
 let view = hashView.view, curProject = hashView.project || '', setTab = hashView.tab || 'agent', taskFilter = 'all';
 function setWhere() {
   const p = (projectData.projects || []).find(p => p.id === curProject);
+  $('#whereMeta').innerHTML = '';
   $('#where').textContent = view === 'project' ? (p ? p.name : curProject === 'new' ? '新しいプロジェクト' : 'プロジェクト') : view === 'graph' ? '処理状況' : view === 'settings' ? '設定' : 'タスク';
 }
 function showView(next, arg) {
@@ -983,10 +985,10 @@ function renderProjects() {
   const tab = tabs.includes(projTab[p.id]) ? projTab[p.id] : tabs[0];
   const body = tab === 'overview' ? `<div class="panels">${[...kind.panels.filter(n => PANELS[n]).map(n => PANELS[n](p, a)), memoryPanel()].join('')}</div>`
     : tab === 'board' ? projectBoard(a) : tab === 'processing' ? projectProcessing(a) : tab === 'candidates' ? projectCandidates(p) : tab === 'artifacts' ? projectArtifacts(p) : projectSettings(p);
+  $('#whereMeta').innerHTML = `<span class="pill">進め方：${esc(kind.label)}</span>${p.repo ? `<span class="pill" style="overflow:hidden;text-overflow:ellipsis">${esc(p.repo)}</span>` : ''}`;
   $('#projectList').innerHTML = `
     <div class="pscreen" data-project="${esc(p.id)}">
-      <div class="phead"><span class="pill">進め方：${esc(kind.label)}</span>${p.repo ? `<span class="pill">${esc(p.repo)}</span>` : ''}</div>
-      <div class="tabs" style="padding-left:0;padding-right:0;margin-top:8px">${tabs.map(t => `<button data-ptab="${t}" class="${t === tab ? 'on' : ''}">${PTAB[t]}${t === 'candidates' ? `（${p.candidates.filter(c => c.state === 'open').length}）` : t === 'processing' && a.counts && (a.counts.running || a.counts.queued) ? `（${(a.counts.running || 0) + (a.counts.queued || 0)}）` : ''}</button>`).join('')}</div>
+      <div class="tabs" style="padding-left:0;padding-right:0">${tabs.map(t => `<button data-ptab="${t}" class="${t === tab ? 'on' : ''}">${PTAB[t]}${t === 'candidates' ? `（${p.candidates.filter(c => c.state === 'open').length}）` : t === 'processing' && a.counts && (a.counts.running || a.counts.queued) ? `（${(a.counts.running || 0) + (a.counts.queued || 0)}）` : ''}</button>`).join('')}</div>
       ${body}
       <div class="dock"><div>${instructBlock(p)}</div><div>${chatBlock(p)}</div></div>
     </div>`;
