@@ -298,3 +298,29 @@ func TestRevertAMergeCommit(t *testing.T) {
 		t.Errorf("the user's own change must stay: %v", err)
 	}
 }
+
+// When the human asks, overlapping uncommitted edits are set aside for the merge: the work comes in, and the
+// edits are never lost (here they cannot be put back over the merged file, so they stay in the stash).
+func TestLandSetsOverlappingEditsAside(t *testing.T) {
+	ctx := context.Background()
+	h, repo, run := landing(t, store.Environment{}, false, func(repo string) {
+		if err := os.WriteFile(filepath.Join(repo, "NOTES.md"), []byte("draft\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if open := openBranches(t, h); len(open) != 1 || !strings.Contains(open[0].Note, "NOTES.md") {
+		t.Fatalf("the refusal must name the file: %+v", open)
+	}
+	if err := h.eng.Land(ctx, run.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(repo, "NOTES.md")); string(got) != "memo\n" || len(openBranches(t, h)) != 0 {
+		t.Errorf("the work must be in: %q", got)
+	}
+	if list := mustGit(t, repo, "stash", "list"); !strings.Contains(list, "kanbo-land-") {
+		t.Errorf("the edits must stay in the stash: %q", list)
+	}
+	if show := mustGit(t, repo, "show", "stash@{0}^3:NOTES.md"); show != "draft" {
+		t.Errorf("stashed edits: %q", show)
+	}
+}

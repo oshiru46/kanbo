@@ -46,25 +46,51 @@ func inUse(ctx context.Context, h host, root, branch string) bool {
 // merge takes the work branch into the branch it started from and removes it. On any problem the
 // repository is left as it was. manual is the human asking for it: then a branch whose origin is unknown
 // goes into whatever the repository has checked out.
-func merge(ctx context.Context, h host, root, branch string, manual bool) (into, from, to string, err error) {
+func merge(ctx context.Context, h host, root, branch string, manual bool) (into, from, to, note string, err error) {
 	if !hasBranch(ctx, h, root, branch) {
-		return "", "", "", errGone
+		return "", "", "", "", errGone
 	}
 	if inUse(ctx, h, root, branch) {
-		return "", "", "", errors.New("このブランチでは、まだステップが作業中です")
+		return "", "", "", "", errors.New("このブランチでは、まだステップが作業中です")
 	}
 	base, _ := h.git(ctx, root, "config", "--get", "branch."+branch+"."+baseKey)
 	cur, _ := h.git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if base == "" {
 		if !manual || cur == "" {
-			return "", "", "", errors.New("取り込み先のブランチが分かりません")
+			return "", "", "", "", errors.New("取り込み先のブランチが分かりません")
 		}
 		base = cur
 	}
 	if !hasBranch(ctx, h, root, base) {
-		return "", "", "", errors.New("取り込み先のブランチ " + base + " がもうありません")
+		return "", "", "", "", errors.New("取り込み先のブランチ " + base + " がもうありません")
 	}
 	from, _ = h.git(ctx, root, "rev-parse", "refs/heads/"+base)
+	// The human's own uncommitted edits to files the branch also changes would stop the merge. When the human
+	// asks for it they are set aside for the merge and put back after; Kanbo by itself leaves them alone.
+	var stash string
+	var stashed []string
+	if cur == base {
+		if overlap := overlapping(ctx, h, root, branch); len(overlap) > 0 {
+			if !manual {
+				return "", "", "", "", errors.New("リポジトリに、取り込む変更と重なる未コミットの変更があります（" + strings.Join(overlap, "、") + "）。画面の「取り込む」を押すと、退避して取り込みます")
+			}
+			stash, err = stashFiles(ctx, h, root, overlap)
+			if err != nil {
+				return "", "", "", "", errors.New("未コミットの変更（" + strings.Join(overlap, "、") + "）を退避できませんでした：" + err.Error())
+			}
+			stashed = overlap
+		}
+	}
+	// failed puts the set-aside edits back, so that a failed merge leaves the repository as it was.
+	failed := func(e error) error {
+		if stash != "" {
+			if _, err := h.git(ctx, root, "stash", "apply", stash); err != nil {
+				return errors.New(e.Error() + "。退避した変更は git stash（" + short(stash) + "）に残っています")
+			}
+			dropStash(ctx, h, root, stash)
+		}
+		return e
+	}
 	if cur != base {
 		// The target is not checked out, so no files change: it can only be moved forward.
 		if _, err := h.git(ctx, root, "fetch", ".", "refs/heads/"+branch+":refs/heads/"+base); err != nil {
@@ -72,7 +98,7 @@ func merge(ctx context.Context, h host, root, branch string, manual bool) (into,
 			if cur == "" {
 				at = "特定のコミット"
 			}
-			return "", "", "", errors.New("リポジトリは今 " + at + " を開いていて、取り込み先の " + base + " には別の変更が入っています。" + base + " に切り替えてから取り込んでください")
+			return "", "", "", "", errors.New("リポジトリは今 " + at + " を開いていて、取り込み先の " + base + " には別の変更が入っています。" + base + " に切り替えてから取り込んでください")
 		}
 	} else if _, err := h.gitAll(ctx, root, "merge", "--ff-only", branch); err != nil {
 		// Both sides moved: a merge commit is needed. Like the work commits it is not signed and runs no hooks.
@@ -84,14 +110,25 @@ func merge(ctx context.Context, h host, root, branch string, manual bool) (into,
 			}
 			switch {
 			case conflicts != "":
-				return "", "", "", errors.New("元のブランチの変更と衝突しました：" + strings.Join(strings.Fields(conflicts), "、"))
+				return "", "", "", "", failed(errors.New("元のブランチの変更と衝突しました：" + strings.Join(strings.Fields(conflicts), "、")))
 			case strings.Contains(out, "would be overwritten"):
-				return "", "", "", errors.New("リポジトリに、取り込む変更と重なる未コミットの変更があります")
+				return "", "", "", "", failed(errors.New("リポジトリに、取り込む変更と重なる未コミットの変更があります。コミットするか元に戻してから、もう一度取り込んでください"))
 			}
 			if i := strings.LastIndexByte(out, '\n'); i >= 0 {
 				out = out[i+1:]
 			}
-			return "", "", "", errors.New("git merge に失敗しました（" + out + "）")
+			return "", "", "", "", failed(errors.New("git merge に失敗しました（" + out + "）"))
+		}
+	}
+	if stash != "" {
+		if _, err := h.git(ctx, root, "stash", "apply", stash); err != nil {
+			// The edits and the merged work touch the same lines: keep the merged work, keep the edits in the stash.
+			h.git(ctx, root, "reset", "-q", "HEAD", "--")
+			h.git(ctx, root, append([]string{"checkout", "HEAD", "--"}, stashed...)...)
+			note = "。未コミットの変更（" + strings.Join(stashed, "、") + "）は取り込んだ変更と重なっていて戻せなかったため、git stash（" + short(stash) + "）に残しています（git stash apply " + short(stash) + " で確認できます）"
+		} else {
+			dropStash(ctx, h, root, stash)
+			note = "。未コミットの変更（" + strings.Join(stashed, "、") + "）は一時退避して、取り込み後に戻しました"
 		}
 	}
 	to, _ = h.git(ctx, root, "rev-parse", "refs/heads/"+base)
@@ -99,7 +136,65 @@ func merge(ctx context.Context, h host, root, branch string, manual bool) (into,
 		from, to = "", "" // nothing came in: there is nothing to take back
 	}
 	h.git(ctx, root, "branch", "-D", branch) // a leftover branch would be harmless
-	return base, from, to, nil
+	return base, from, to, note, nil
+}
+
+func short(sha string) string {
+	if len(sha) > 8 {
+		return sha[:8]
+	}
+	return sha
+}
+
+// overlapping lists the files the branch changes that the repository also has uncommitted changes in
+// (modified, or untracked and in the way).
+func overlapping(ctx context.Context, h host, root, branch string) []string {
+	theirs, err := h.git(ctx, root, "diff", "--name-only", "HEAD..."+branch)
+	if err != nil || theirs == "" {
+		return nil
+	}
+	dirty := map[string]bool{}
+	for _, args := range [][]string{{"diff", "--name-only", "HEAD"}, {"ls-files", "--others", "--exclude-standard"}} {
+		out, _ := h.git(ctx, root, args...)
+		for _, f := range strings.Split(out, "\n") {
+			if f = strings.TrimSpace(f); f != "" {
+				dirty[f] = true
+			}
+		}
+	}
+	var files []string
+	for _, f := range strings.Split(theirs, "\n") {
+		if f = strings.TrimSpace(f); dirty[f] {
+			files = append(files, f)
+		}
+	}
+	return files
+}
+
+// stashFiles sets the uncommitted changes of the files aside and returns the stash's commit.
+func stashFiles(ctx context.Context, h host, root string, files []string) (string, error) {
+	tag := "kanbo-land-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	if _, err := h.git(ctx, root, append([]string{"stash", "push", "-u", "-m", tag, "--"}, files...)...); err != nil {
+		return "", err
+	}
+	list, _ := h.git(ctx, root, "stash", "list", "--format=%H %gs")
+	for _, line := range strings.Split(list, "\n") {
+		if sha, msg, ok := strings.Cut(strings.TrimSpace(line), " "); ok && strings.HasSuffix(msg, tag) {
+			return sha, nil
+		}
+	}
+	return "", errors.New("退避した変更が見つかりません")
+}
+
+// dropStash removes the stash entry with that commit, looking its current place up.
+func dropStash(ctx context.Context, h host, root, sha string) {
+	list, _ := h.git(ctx, root, "stash", "list", "--format=%H")
+	for i, line := range strings.Split(list, "\n") {
+		if strings.TrimSpace(line) == sha {
+			h.git(ctx, root, "stash", "drop", "stash@{"+strconv.Itoa(i)+"}")
+			return
+		}
+	}
 }
 
 // branchGroup is the steps of a task that committed to the same branch of the same repository.
@@ -165,7 +260,7 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 			}
 		}
 		into, err := "", error(errGone)
-		var from, to string
+		var from, to, mergeNote string
 		if g.root != "" && hasBranch(ctx, g.h, g.root, g.branch) && !inUse(ctx, g.h, g.root, g.branch) {
 			// The human taking in work that already failed its check is overriding it; every other time it is checked.
 			if !(manual && e.checkAlreadyFailed(ctx, taskID, g)) {
@@ -181,7 +276,7 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 			}
 		}
 		if g.root != "" {
-			into, from, to, err = merge(ctx, g.h, g.root, g.branch, manual)
+			into, from, to, mergeNote, err = merge(ctx, g.h, g.root, g.branch, manual)
 			if err == nil && to != "" {
 				if err := e.Store.SetMergeRange(ctx, g.ids, into, from, to); err != nil {
 					return err
@@ -190,7 +285,7 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 		}
 		switch {
 		case err == nil:
-			err = e.Store.SetLanding(ctx, taskID, g.ids, store.LandMerged, into+" に取り込みました"+e.afterMergeAndPush(ctx, g, into, to), "変更を取り込みました："+into+" ← "+g.branch)
+			err = e.Store.SetLanding(ctx, taskID, g.ids, store.LandMerged, into+" に取り込みました"+mergeNote+e.afterMergeAndPush(ctx, g, into, to), "変更を取り込みました："+into+" ← "+g.branch)
 		case errors.Is(err, errGone):
 			err = e.Store.SetLanding(ctx, taskID, g.ids, store.LandGone, errGone.Error(), "")
 		default:
