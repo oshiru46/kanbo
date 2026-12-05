@@ -106,6 +106,46 @@ func TestCommandsWithoutAsking(t *testing.T) {
 	}
 }
 
+// A tool the check needs is missing: the agent is told to ask before installing it, and the question waits
+// for the human even where commands run without asking. Once the human says yes, the install goes the usual
+// way of commands, and the agent goes on with how it went.
+func TestMissingToolIsAskedBeforeInstalling(t *testing.T) {
+	for _, want := range []string{"## 確かめるためのツールが足りないとき", "「インストールする」「今回は確認なしで進める」", "同じ質問を繰り返さない", "このタスクでは〜を入れないとユーザーが答えた"} {
+		if !strings.Contains(codePrompt, want) {
+			t.Errorf("the coding prompt must say %q", want)
+		}
+	}
+	ctx := context.Background()
+	q := "ブラウザでの動作確認に要る node と playwright が、この環境（このPC）にありません。インストールしますか？"
+	h, coder, _ := started(t, store.Environment{AutoOps: true}, func(_ *harness, coder *fakeCoder, _ string) {
+		coder.extra = []m{{"question": q, "question_options": []string{"インストールする", "今回は確認なしで進める"}}}
+		coder.asks = [][]askedCommand{nil, {{Command: "echo kanbo-installed", Reason: "動作確認に要る playwright を入れます"}}}
+		coder.later = map[string]string{"LATER.md": "checked\n"}
+	})
+	st := h.steps()[1]
+	waiting, err := h.st.ListWaitingSteps(ctx)
+	if err != nil || st.State != store.StepApproval || len(waiting) != 1 || waiting[0].Question == nil || waiting[0].Question.Question != q {
+		t.Fatalf("the step must wait with the question, also with auto_ops: %s, waiting: %+v %v", stepSummary(h.steps()), waiting, err)
+	}
+	if ops := stepOps(t, h); len(ops) != 0 || len(coder.calls) != 1 {
+		t.Fatalf("nothing may be installed before the answer: ops %+v, calls %d", ops, len(coder.calls))
+	}
+	if err := h.st.AnswerStep(ctx, st.ID, "インストールする"); err != nil {
+		t.Fatal(err)
+	}
+	h.drainAll()
+	ops := stepOps(t, h)
+	if st := h.steps()[1]; st.State != store.StepDone || len(ops) != 1 || ops[0].State != store.OpDone || len(coder.calls) != 3 {
+		t.Fatalf("step: %s, ops: %+v, calls %d", stepSummary(h.steps()), ops, len(coder.calls))
+	}
+	if in := coder.calls[1].Input; !strings.Contains(in, `"answer":"インストールする"`) {
+		t.Errorf("the agent must be given the answer: %s", in)
+	}
+	if in := coder.calls[2].Input; !strings.Contains(in, "kanbo-installed") || !strings.Contains(in, `"state":"done"`) {
+		t.Errorf("the agent must be told how the install went: %s", in)
+	}
+}
+
 // A command that fails is reported to the agent as failed, with its exit code.
 func TestFailedCommand(t *testing.T) {
 	h, coder, _ := asking(t, store.Environment{AutoOps: true}, true, "exit 3")
