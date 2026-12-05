@@ -111,8 +111,10 @@ p.muted{margin:0 0 10px}
 .panel h3{margin:0 0 6px}
 .panel .li{display:flex;gap:8px;align-items:center;padding:3px 0;border-top:1px solid var(--line)}.panel .li:first-of-type{border-top:0}
 .board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}
-.dock{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:18px;padding-top:6px;border-top:1px solid var(--line)}
-@media(max-width:980px){.dock,.board{grid-template-columns:1fr}}
+.dock{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 18px;margin-bottom:10px}
+.dock h3{margin:0}.dock form{margin:0;gap:6px}.dockhead{min-height:28px;margin-bottom:4px;flex-wrap:nowrap}.dockhead small{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dockhead button{padding:2px 8px;white-space:nowrap}
+.docklog{max-height:min(150px,22vh);overflow:auto;margin-bottom:6px}.docklog .item{padding:6px 10px;margin-bottom:6px}.docklog .empty{padding:4px 0}
+@media(max-width:980px){.dock{grid-template-columns:minmax(0,1fr)}.board{grid-template-columns:1fr}}
 code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:1px 5px}
 @media(max-width:980px){.settings{grid-template-columns:1fr}}
 @media(max-width:980px){#detail{overflow:visible}.dbody{overflow:visible}.dchat{position:sticky;bottom:0}body{height:auto}.shell{grid-template-columns:1fr}.pane{border-right:0;border-bottom:1px solid var(--line);overflow:visible}}
@@ -843,18 +845,18 @@ const chatState = {};
 const chatOf = id => chatState[id] || (chatState[id] = { open: true, messages: [], sending: false, draft: '', error: '' });
 function chatBlock(p) {
   const c = chatOf(p.id);
-  if (!c.open) return '<div class="row" style="margin-top:10px"><button data-chat-open>このプロジェクトについてAIと話す</button></div>';
+  if (!c.open) return '<div class="row dockhead"><button data-chat-open>このプロジェクトについてAIと話す</button></div>';
+  const about = 'プロジェクトの説明と候補を踏まえて答えます。会話だけで、候補の追加や着手はしません。';
   return `
-    <h3>チャット</h3>
-    <small class="body">プロジェクトの説明と候補を踏まえて答えます。会話だけで、候補の追加や着手はしません。</small>
-    <div data-chat-log style="max-height:320px;overflow:auto;margin:6px 0">
+    <div class="row dockhead"><h3>チャット</h3><small title="${about}">${about}</small>
+      <button data-chat-clear ${c.messages.length && !c.sending ? '' : 'disabled'}>履歴を消す</button><button data-chat-close>閉じる</button></div>
+    <div data-chat-log class="docklog">
       ${c.messages.map(m => `<div class="item" style="${m.who === 'human' ? 'margin-left:40px' : 'margin-right:40px'}"><small>${m.who === 'human' ? 'あなた' : '秘書'}</small><div style="white-space:pre-wrap">${esc(m.text)}</div></div>`).join('') || '<div class="empty">まだ会話はありません。</div>'}
       ${c.sending ? '<div class="empty">考え中…</div>' : ''}
     </div>
     ${c.error ? `<div class="notice bad">${esc(c.error)}</div>` : ''}
     <form data-chat-form class="row"><textarea data-chat-text maxlength="8000" style="min-height:44px;flex:1;width:auto" placeholder="質問や相談を書く（Ctrl+Enter で送信）" aria-label="チャットの発言" ${c.sending ? 'disabled' : ''}>${esc(c.draft)}</textarea>
-      <button class="primary" type="submit" ${c.sending ? 'disabled' : ''}>送信</button></form>
-    <div class="row"><button data-chat-clear ${c.messages.length && !c.sending ? '' : 'disabled'}>履歴を消す</button><button data-chat-close>閉じる</button></div>`;
+      <button class="primary" type="submit" ${c.sending ? 'disabled' : ''}>送信</button></form>`;
 }
 async function loadChat(id) {
   const c = chatOf(id);
@@ -894,12 +896,12 @@ const instrState = {};
 const instrOf = id => instrState[id] || (instrState[id] = { draft: '', pics: [], sending: false, sent: false });
 function instructBlock(p) {
   const s = instrOf(p.id);
+  const about = 'プロジェクトの説明・リポジトリ・実行環境・候補を添えて、依頼として秘書に渡します。会話のチャットとは別で、タスクになります。';
   return `
-    <h3>秘書に指示する</h3>
-    <small class="body">プロジェクトの説明・リポジトリ・実行環境・候補を添えて、依頼として秘書に渡します。会話のチャットとは別で、タスクになります。</small>
+    <div class="row dockhead"><h3>秘書に指示する</h3><small title="${about}">${about}</small></div>
     <form data-instruct-form>
-      <textarea data-instruct-text maxlength="8000" style="min-height:60px" placeholder="例：候補「ステップを止める」に着手して（Ctrl+Enter で送信）" aria-label="プロジェクトへの指示" ${s.sending ? 'disabled' : ''}>${esc(s.draft)}</textarea>
-      <div class="row" style="gap:6px;flex-wrap:wrap">${s.pics.map((u, i) => `<span style="position:relative"><img src="${u}" alt="添付画像" style="height:48px;border:1px solid var(--line);border-radius:4px"><button type="button" data-instruct-unpic="${i}" title="外す" style="position:absolute;top:0;right:0">×</button></span>`).join('')}</div>
+      <textarea data-instruct-text maxlength="8000" style="min-height:44px"placeholder="例：候補「ステップを止める」に着手して（Ctrl+Enter で送信）" aria-label="プロジェクトへの指示" ${s.sending ? 'disabled' : ''}>${esc(s.draft)}</textarea>
+      ${s.pics.length ? `<div class="row" style="gap:6px;flex-wrap:wrap">${s.pics.map((u, i) => `<span style="position:relative"><img src="${u}" alt="添付画像" style="height:48px;border:1px solid var(--line);border-radius:4px"><button type="button" data-instruct-unpic="${i}" title="外す" style="position:absolute;top:0;right:0">×</button></span>`).join('')}</div>` : ''}
       <div class="row"><small style="flex:1">画像は貼り付けかドラッグ＆ドロップで付けます。</small>
         <button class="primary" type="submit" ${s.sending ? 'disabled' : ''}>指示を出す</button>${s.sent === 'unlinked' ? '<small>渡しました。タスクは作りましたが、このプロジェクトに紐づけられなかったので、タスクの一覧で確かめてください。</small>' : s.sent ? '<small>渡しました。候補の欄に出ます。</small>' : ''}</div>
     </form>`;
@@ -1013,12 +1015,17 @@ function renderProjects() {
   const body = tab === 'overview' ? `<div class="panels">${[...kind.panels.filter(n => PANELS[n]).map(n => PANELS[n](p, a)), memoryPanel()].join('')}</div>`
     : tab === 'board' ? projectBoard(a) : tab === 'processing' ? projectProcessing(a) : tab === 'candidates' ? projectCandidates(p) : tab === 'artifacts' ? projectArtifacts(p) : projectSettings(p);
   $('#whereMeta').innerHTML = `<span class="pill">進め方：${esc(kind.label)}</span>${p.repo ? `<span class="pill" style="overflow:hidden;text-overflow:ellipsis">${esc(p.repo)}</span>` : ''}`;
+  // The chat's log keeps its place over a render; one that was at its end, or is new on the screen, shows its latest message.
+  const logWas = document.querySelector('[data-project="' + CSS.escape(p.id) + '"] [data-chat-log]');
+  const logTop = logWas && logWas.scrollTop + logWas.clientHeight < logWas.scrollHeight - 4 ? logWas.scrollTop : null;
   $('#projectList').innerHTML = `
     <div class="pscreen" data-project="${esc(p.id)}">
+      <div class="dock"><div>${instructBlock(p)}</div><div>${chatBlock(p)}</div></div>
       <div class="tabs" style="padding-left:0;padding-right:0">${tabs.map(t => `<button data-ptab="${t}" class="${t === tab ? 'on' : ''}">${PTAB[t]}${t === 'candidates' ? `（${p.candidates.filter(c => c.state === 'open').length}）` : t === 'processing' && a.counts && (a.counts.running || a.counts.queued) ? `（${(a.counts.running || 0) + (a.counts.queued || 0)}）` : ''}</button>`).join('')}</div>
       ${body}
-      <div class="dock"><div>${instructBlock(p)}</div><div>${chatBlock(p)}</div></div>
     </div>`;
+  const log = $('#projectList [data-chat-log]');
+  if (log) log.scrollTop = logTop == null ? log.scrollHeight : logTop;
 }
 function addInstructPics(projectId, files) {
   const s = instrOf(projectId);
