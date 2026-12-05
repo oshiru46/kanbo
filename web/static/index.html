@@ -118,6 +118,7 @@ p.muted{margin:0 0 10px}
 .board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}
 .dock{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 18px;margin-bottom:10px}
 .dock h3{margin:0}.dock form{margin:0;gap:6px}.dockhead{min-height:28px;margin-bottom:4px;flex-wrap:nowrap}.dockhead small{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dockhead button{padding:2px 8px;white-space:nowrap}
+.talk{margin:6px 0 8px;padding:6px 0 6px 10px;border-left:3px solid var(--accent)}.talk .dockhead{gap:6px}.talk .dlog{max-height:min(240px,30vh)}
 .docklog{max-height:min(150px,22vh);overflow:auto;margin-bottom:6px}.docklog .item{padding:6px 10px;margin-bottom:6px}.docklog .empty{padding:4px 0}
 @media(max-width:980px){.dock{grid-template-columns:minmax(0,1fr)}.board{grid-template-columns:1fr}}
 code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:1px 5px}
@@ -512,13 +513,11 @@ function renderDetail(d) {
       ${tr.input ? `<details><summary><small>秘書に渡した情報${past(tr)}</small></summary><pre>${esc(pretty(tr.input))}</pre></details>` : ''}</details>`;
   }).join(''));
   h += `</div>`;
-  // A finished task can be talked to as well: an instruction reopens it.
-  const canTalk = ['waiting_human', 'awaiting_approval', 'todo', 'failed', 'done'].includes(t.state);
-  const log = d.messages.map(m => `<div class="bub ${m.who === 'human' ? 'me' : 'sec'}"><small>${m.who === 'human' ? 'あなた' : '秘書'} · ${time(m.at)}</small>${esc(m.text)}</div>`).join('') || '<small>まだ会話はありません。</small>';
+  const canTalk = canTalkTo(t);
   const prev = $('#detail .dbody'), same = detailTask === t.id;
   const keepTop = prev && same ? prev.scrollTop : 0;
-  $('#detail').innerHTML = `<div class="dbody">${h}</div><div class="dchat"><div class="dlog" data-dlog aria-label="秘書との会話">${log}</div>
-    <form onsubmit="return false"><textarea id="answer" maxlength="8000" aria-label="秘書への返信" ${canTalk ? '' : 'disabled'} placeholder="${t.state === 'done' ? '完了しています。追加の指示を書くと、秘書が作業を再開します（Ctrl+Enter で送信）' : canTalk ? '秘書への回答・指示を書く（Ctrl+Enter で送信）' : '秘書が作業中です'}">${esc(chatDraft[t.id] || '')}</textarea>
+  $('#detail').innerHTML = `<div class="dbody">${h}</div><div class="dchat"><div class="dlog" data-dlog aria-label="秘書との会話">${talkLog(d.messages)}</div>
+    <form onsubmit="return false"><textarea id="answer" maxlength="8000" aria-label="秘書への返信" ${canTalk ? '' : 'disabled'} placeholder="${talkPlaceholder(t)}">${esc(chatDraft[t.id] || '')}</textarea>
       <button class="primary" data-chat-send ${canTalk ? '' : 'disabled'}>送信</button></form></div>`;
   detailTask = t.id;
   $('#detail .dbody').scrollTop = keepTop;
@@ -527,6 +526,12 @@ function renderDetail(d) {
   if (canTalk && !typing && !same) $('#answer').focus();
 }
 let detailTask = null;
+// A task's conversation, the same on the task screen and on the project screen (see talkBlock): one log, one
+// unsent text per task, and the same POST /api/tasks/{id}/reply.
+// A finished task can be talked to as well: an instruction reopens it.
+const canTalkTo = t => ['waiting_human', 'awaiting_approval', 'todo', 'failed', 'done'].includes(t.state);
+const talkLog = msgs => msgs.map(m => `<div class="bub ${m.who === 'human' ? 'me' : 'sec'}"><small>${m.who === 'human' ? 'あなた' : '秘書'} · ${time(m.at)}</small>${esc(m.text)}</div>`).join('') || '<small>まだ会話はありません。</small>';
+const talkPlaceholder = t => t.state === 'done' ? '完了しています。追加の指示を書くと、秘書が作業を再開します（Ctrl+Enter で送信）' : canTalkTo(t) ? '秘書への回答・指示を書く（Ctrl+Enter で送信）' : '秘書が作業中です';
 const chatDraft = {};
 document.addEventListener('input', e => { if (e.target.id === 'answer' && detailTask) chatDraft[detailTask] = e.target.value; });
 document.addEventListener('keydown', e => {
@@ -864,11 +869,26 @@ const inlineTask = {}, inlineDraft = {};
 async function loadInlineTasks() {
   const ids = [...new Set([
     ...projectData.projects.flatMap(p => p.candidates).filter(c => c.task_id && NEEDS_ME.includes(c.task_state)).map(c => c.task_id),
-    ...Object.values(projAct).flatMap(a => a.tasks).filter(t => NEEDS_ME.includes(t.state)).map(t => t.id)])];
+    ...Object.values(projAct).flatMap(a => a.tasks).filter(t => NEEDS_ME.includes(t.state)).map(t => t.id), ...talkOpen])];
   for (const k of Object.keys(inlineTask)) if (!ids.includes(k)) delete inlineTask[k];
   await Promise.all(ids.map(async id => { try { inlineTask[id] = await api('GET', '/api/tasks/' + encodeURIComponent(id)); } catch { delete inlineTask[id]; } }));
 }
 const inlineBlock = c => c.task_id && NEEDS_ME.includes(c.task_state) ? inlineBlockOf(c.task_id) : '';
+// A task's conversation opened where the task is listed, so that it can be continued without leaving the
+// project: the log and the send box of the task screen, addressed to this one task (not the project's chat).
+const talkOpen = new Set(), talkSending = new Set();
+const talkButton = tid => `<button data-talk="${esc(tid)}" aria-expanded="${talkOpen.has(tid)}" title="このタスクとのやり取りを、この画面で見て続けます">${talkOpen.has(tid) ? 'やり取りを閉じる' : 'やり取り'}</button>`;
+function talkBlock(tid) {
+  if (!talkOpen.has(tid)) return '';
+  const d = inlineTask[tid];
+  if (!d) return '<div class="talk"><small>読み込み中…</small></div>';
+  const t = d.task, can = canTalkTo(t), sending = talkSending.has(tid);
+  return `<div class="talk" data-pc="${esc(tid)}">
+    <div class="row dockhead"><b>タスク「${esc(t.title)}」とのやり取り</b>${pill(TASK_STATE[t.state] || [t.state, ''])}<small>ここから送る指示は、このタスクだけに届きます。</small></div>
+    <div class="dlog" data-talk-log="${esc(tid)}" aria-label="タスク「${esc(t.title)}」の秘書との会話">${talkLog(d.messages)}</div>
+    <div class="row"><textarea data-pc-talk maxlength="8000" style="min-height:44px;flex:1;width:auto" aria-label="タスク「${esc(t.title)}」への返信" ${can && !sending ? '' : 'disabled'} placeholder="${talkPlaceholder(t)}">${esc(chatDraft[tid] || '')}</textarea>
+      <button class="primary" data-pc-talk-send ${can && !sending ? '' : 'disabled'}>${sending ? '送信中…' : '送信'}</button></div></div>`;
+}
 // Steps of the task that wait for the human's go-ahead or answer, shown where the task is shown.
 const inlineSteps = tid => (state.waiting_steps || []).filter(w => w.task_id === tid).map(w => `<div class="notice warn" style="margin-top:8px"><div><b>${esc(w.title)}</b></div>
   ${w.question ? stepQuestion(w.id, w.question) : (w.operations || []).length ? opsAsked(w.operations) : `<small class="body">${esc(w.environment_name || '')} ${esc(w.repo || '')}</small>`}
@@ -905,7 +925,7 @@ function candidateCard(c, i, n) {
     <div class="item" data-cand="${esc(c.id)}">
       <div class="row">${pill(candPill(c))}<b style="flex:1;min-width:0">${esc(c.title)}</b>
         ${c.state === 'open' ? '<button class="primary" data-cand-start>実装する</button>' : ''}
-        ${c.task_id ? `<button data-open-task="${esc(c.task_id)}">タスクを見る</button>` : ''}
+        ${c.task_id ? `${talkButton(c.task_id)}<button data-open-task="${esc(c.task_id)}">タスクを見る</button>` : ''}
         ${live ? `<button data-cand-up title="上へ" ${i === 0 ? 'disabled' : ''}>↑</button><button data-cand-down title="下へ" ${i === n - 1 ? 'disabled' : ''}>↓</button>` : ''}
         ${c.state === 'done' ? '' : '<button data-cand-edit>編集</button>'}
         ${c.state === 'open' ? '<button data-cand-drop>見送る</button>' : c.state === 'dropped' ? '<button data-cand-reopen>候補に戻す</button>' : ''}
@@ -913,6 +933,7 @@ function candidateCard(c, i, n) {
       </div>
       ${c.body ? `<small class="body" style="white-space:pre-wrap">${esc(c.body)}</small>` : ''}
       ${inlineBlock(c)}
+      ${c.task_id ? talkBlock(c.task_id) : ''}
       ${c.task_id && openBranchOf(c.task_id) ? branchNotice(openBranchOf(c.task_id)) : ''}
     </div>`;
 }
@@ -954,6 +975,8 @@ async function sendChat(id, text) {
 $('#projectList').addEventListener('input', e => {
   const it = e.target.closest('[data-instruct-text]');
   if (it) { instrOf(it.closest('[data-project]').dataset.project).draft = it.value; return; }
+  const tk = e.target.closest('[data-pc-talk]');
+  if (tk) { chatDraft[tk.closest('[data-pc]').dataset.pc] = tk.value; return; }
   const pa = e.target.closest('[data-pc-answer]'), pd = e.target.closest('[data-pc-draft]');
   if (pa || pd) { const tid = e.target.closest('[data-pc]').dataset.pc, dr = inlineDraft[tid] || (inlineDraft[tid] = { answer: '', draft: null }); if (pa) dr.answer = pa.value; else dr.draft = pd.value; return; }
   const t = e.target.closest('[data-chat-text]');
@@ -964,6 +987,8 @@ $('#projectList').addEventListener('keydown', e => {
   if (ik && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ik.form.requestSubmit(); return; }
   const pk = e.target.closest('[data-pc-answer]');
   if (pk && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); pk.closest('[data-pc]').querySelector('[data-pc-send]').click(); return; }
+  const tk = e.target.closest('[data-pc-talk]');
+  if (tk && e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); tk.closest('[data-pc]').querySelector('[data-pc-talk-send]').click(); return; }
   const t = e.target.closest('[data-chat-text]');
   if (t && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); t.form.requestSubmit(); }
 });
@@ -1029,7 +1054,7 @@ const projTab = {}, projAct = {};
 const DEFAULT_KIND = { id: 'other', label: 'その他', tabs: ['overview', 'board', 'processing', 'candidates', 'settings'], panels: ['needs', 'tasks', 'active', 'candidates', 'env', 'timeline'] };
 const kindOf = p => (projectData.kinds || []).find(k => k.id === p.kind) || DEFAULT_KIND;
 const actOf = id => projAct[id] || { counts: {}, tasks: [] };
-const taskLine = t => `<div class="li">${pill(TASK_STATE[t.state] || [t.state, ''])}<span style="flex:1;min-width:0;overflow-wrap:anywhere">${esc(t.title)}</span><button data-open-task="${esc(t.id)}">開く</button></div>`;
+const taskLine = t => `<div class="li">${pill(TASK_STATE[t.state] || [t.state, ''])}<span style="flex:1;min-width:0;overflow-wrap:anywhere">${esc(t.title)}</span>${talkButton(t.id)}<button data-open-task="${esc(t.id)}">開く</button></div>${talkBlock(t.id)}`;
 const needsLine = t => `<div style="margin-bottom:10px">${taskLine(t)}${inlineBlockOf(t.id)}${openBranchOf(t.id) ? branchNotice(openBranchOf(t.id)) : ''}</div>`;
 const panelCard = (title, body, n) => `<div class="panel"><h3>${title}${n == null ? '' : ` <span class="pill">${n}</span>`}</h3>${body || '<small>なし</small>'}</div>`;
 const taskPanel = (title, list) => panelCard(title, list.slice(0, 8).map(taskLine).join('') + (list.length > 8 ? `<small>ほか${list.length - 8}件</small>` : ''), list.length);
@@ -1050,7 +1075,7 @@ const PANELS = {
 };
 const memoryPanel = () => panelCard('覚えていること', '<small>秘書が覚えていることは、プロジェクトをまたいで共通です。</small><div><button data-goto-set="memory">開く（設定）</button></div>');
 function projectBoard(a) {
-  const col = (title, list) => `<div><h2>${title}（${list.length}）</h2>${list.map(t => `<div class="item"><div class="row">${pill(TASK_STATE[t.state] || [t.state, ''])}<div class="spacer"></div><small>${time(t.updated_at)}</small></div><div>${esc(t.title)}</div><div class="row" style="margin-top:6px"><button data-open-task="${esc(t.id)}">タスクを開く</button></div>${openBranchOf(t.id) ? branchNotice(openBranchOf(t.id)) : ''}</div>`).join('') || '<div class="empty">なし</div>'}</div>`;
+  const col = (title, list) => `<div><h2>${title}（${list.length}）</h2>${list.map(t => `<div class="item"><div class="row">${pill(TASK_STATE[t.state] || [t.state, ''])}<div class="spacer"></div><small>${time(t.updated_at)}</small></div><div>${esc(t.title)}</div><div class="row" style="margin-top:6px">${talkButton(t.id)}<button data-open-task="${esc(t.id)}">タスクを開く</button></div>${talkBlock(t.id)}${openBranchOf(t.id) ? branchNotice(openBranchOf(t.id)) : ''}</div>`).join('') || '<div class="empty">なし</div>'}</div>`;
   return `<div class="board">${col('あなたの番', a.tasks.filter(t => NEEDS_ME.includes(t.state)))}${col('進行中', a.tasks.filter(t => t.state === 'running' || t.state === 'triaged'))}${col('完了', a.tasks.filter(t => t.state === 'done'))}</div>`;
 }
 // The step graph of the project's tasks: the same drawing as the ⚡ view, which shows all projects.
@@ -1071,8 +1096,8 @@ function projectProcessing(p, a) {
     ${projectGraph(p)}
     <h3>タスクごとの一覧</h3>
     ${a.tasks.map(t => { const liveSteps = t.steps.filter(live), rest = t.steps.filter(s => !live(s)); return `
-      <div class="item"><div class="row">${pill(TASK_STATE[t.state] || [t.state, ''])}<b style="flex:1;min-width:0">${esc(t.title)}</b><button data-open-task="${esc(t.id)}">タスクを開く</button></div>
-        ${openBranchOf(t.id) ? branchNotice(openBranchOf(t.id)) : ''}${liveSteps.map(stepLine).join('')}${rest.length ? `<details><summary><small>ほかのステップ（${rest.length}件）</small></summary>${rest.map(stepLine).join('')}</details>` : ''}${t.steps.length ? '' : '<small>ステップはまだありません。</small>'}</div>`; }).join('') || '<div class="empty">AIの処理はまだありません。</div>'}`;
+      <div class="item"><div class="row">${pill(TASK_STATE[t.state] || [t.state, ''])}<b style="flex:1;min-width:0">${esc(t.title)}</b>${talkButton(t.id)}<button data-open-task="${esc(t.id)}">タスクを開く</button></div>
+        ${talkBlock(t.id)}${openBranchOf(t.id) ? branchNotice(openBranchOf(t.id)) : ''}${liveSteps.map(stepLine).join('')}${rest.length ? `<details><summary><small>ほかのステップ（${rest.length}件）</small></summary>${rest.map(stepLine).join('')}</details>` : ''}${t.steps.length ? '' : '<small>ステップはまだありません。</small>'}</div>`; }).join('') || '<div class="empty">AIの処理はまだありません。</div>'}`;
 }
 function projectSettings(p) {
   return `<div class="envcard" style="max-width:760px;margin-top:12px">
@@ -1120,9 +1145,13 @@ function renderProjects() {
   // The chat's log keeps its place over a render; one that was at its end, or is new on the screen, shows its latest message.
   const logWas = document.querySelector('[data-project="' + CSS.escape(p.id) + '"] [data-chat-log]');
   const logTop = logWas && logWas.scrollTop + logWas.clientHeight < logWas.scrollHeight - 4 ? logWas.scrollTop : null;
+  // So do the logs of the tasks' conversations opened in the screen.
+  const talkTops = {};
+  for (const l of document.querySelectorAll('#projectList [data-talk-log]')) talkTops[l.dataset.talkLog] = l.scrollTop + l.clientHeight < l.scrollHeight - 4 ? l.scrollTop : null;
   $('#projectList').innerHTML = html;
   const log = $('#projectList [data-chat-log]');
   if (log) log.scrollTop = logTop == null ? log.scrollHeight : logTop;
+  for (const l of document.querySelectorAll('#projectList [data-talk-log]')) { const top = talkTops[l.dataset.talkLog]; l.scrollTop = top == null ? l.scrollHeight : top; }
 }
 let shownArtifacts = '';
 function addInstructPics(projectId, files) {
@@ -1180,6 +1209,13 @@ $('#projectList').addEventListener('click', e => {
   const unpic = has('[data-instruct-unpic]');
   if (unpic) { instrOf(project.dataset.project).pics.splice(+unpic.dataset.instructUnpic, 1); renderProjects(); return; }
   if (!has('[data-project-delete]') && deletingProject) deletingProject = null;
+  const talk = has('[data-talk]');
+  if (talk) {
+    const tid = talk.dataset.talk;
+    if (talkOpen.has(tid)) { talkOpen.delete(tid); return renderProjects(); }
+    talkOpen.add(tid); renderProjects();
+    return api('GET', '/api/tasks/' + encodeURIComponent(tid)).then(d => { inlineTask[tid] = d; }, err => { talkOpen.delete(tid); showError(err); }).then(renderProjects);
+  }
   {
     const pc = has('[data-pc]');
     if (pc) {
@@ -1190,6 +1226,14 @@ $('#projectList').addEventListener('click', e => {
       if (q) return reply(q.dataset.pcQuick);
       if (has('[data-pc-send]')) { const text = dr.answer.trim(); if (!text) { pc.querySelector('[data-pc-answer]').focus(); return; } return reply(text); }
       if (has('[data-pc-retry]')) return reply('');
+      if (has('[data-pc-talk-send]')) {
+        const text = (chatDraft[tid] || '').trim();
+        if (!text) { pc.querySelector('[data-pc-talk]').focus(); return; }
+        if (talkSending.has(tid)) return;
+        talkSending.add(tid); renderProjects();
+        // What was typed is dropped only once it has been sent: a failed send leaves it in the box.
+        return run(api('POST', base + '/reply', { text }).then(() => { chatDraft[tid] = ''; }).finally(() => talkSending.delete(tid)));
+      }
       if (has('[data-pc-complete]')) return run(api('POST', base + '/complete', {}));
       if (has('[data-pc-approve]')) { const ta = pc.querySelector('[data-pc-draft]'); return run(api('POST', base + '/approve', { draft: ta ? ta.value : '' }).then(() => { delete inlineDraft[tid]; })); }
       return;
