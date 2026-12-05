@@ -31,6 +31,9 @@ kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-radius:
 .ico:hover{border-color:var(--accent)}.ico.on{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent) inset}
 .ico .badge{position:absolute;top:-4px;right:-4px;background:var(--warn);color:#000;font-size:10px;font-weight:700;border-radius:10px;padding:0 5px;line-height:15px}
 .ico .n{position:absolute;bottom:-2px;left:3px;font-size:9px;color:var(--muted)}
+.ico.g{border-radius:50%;background:var(--panel);font-size:18px}
+.ico .pm{position:absolute;top:-5px;left:-5px;width:16px;height:16px;border-radius:5px;background:var(--accent);color:var(--bg);font-size:10px;font-weight:800;line-height:16px;text-align:center}
+.rsep{width:30px;border-top:1px solid var(--line);flex:none}
 .main{flex:1;min-width:0;display:flex;flex-direction:column}
 .scroll{flex:1;min-height:0;overflow:auto;padding:16px 20px}
 .phead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 20px;border-bottom:1px solid var(--line)}
@@ -197,7 +200,8 @@ const KIND={coding:'コーディング',steps:'ステップ',research:'調査',i
 function aiOf(t){const m={candidate:[],running:[['research','done'],['steps','run'],['coding','run']],review:[['research','done'],['steps','done'],['coding','done']],merge:[['steps','done'],['coding','done'],['ingest','wait']],failed:[['research','done'],['steps','bad'],['coding','bad']],waiting:[['research','done'],['steps','wait']],answer:[['research','done'],['steps','wait']],draft:[['research','done'],['steps','done']],done:[['research','done'],['steps','done'],['ingest','done']]};return m[t.s]||[]}
 const AIST={done:['完了','go'],run:['実行中','run'],wait:['待ち','wait'],bad:['失敗','bad']};
 let gvB='proj',cHome=true;
-let mode='A',cur='kanbo',mru=['kanbo','blog','chonai','hikkoshi'],pstate={},palSel=0,newType='dev';
+let gsel=null;
+let mode='A2',cur='kanbo',mru=['kanbo','blog','chonai','hikkoshi'],pstate={},palSel=0,newType='dev';
 const P=id=>D.find(p=>p.id===id);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const pill=s=>`<span class="pill ${ST[s][1]}">${ST[s][0]}</span>`;
@@ -212,12 +216,13 @@ const G={
  mem:()=>card('覚えていること（全体）',GMEM.map(s=>li('✔ '+esc(s),'<button>編集</button>')).join('')+'<div class="li"><div class="t muted">＋ 追加</div></div>','',GMEM.length)
 };
 const GNAME={proj:'プロジェクト',inbox:'受信箱',attn:'全体で対応',env:'実行環境',mem:'覚えていること'};
-const MODES={A:'案A 左レール＋全体の列',B:'案B 上部タブ',C:'案C ホーム→プロジェクト'};
+const MODES={A2:'案A改 左1列（全体＋プロジェクト）',A:'案A 左レール＋全体の列',B:'案B 上部タブ',C:'案C ホーム→プロジェクト'};
 const AIMS={
+ A2:'外側の置き方：案Aの「全体の列」をなくし、左の1本の列に全体の項目（丸いアイコン：受信箱・要対応・実行環境・覚えていること）とプロジェクト（左上に「P」マークの角丸アイコン）を並べる。　狙い：列の幅は案Aのプロジェクト列のまま。選んだ項目の内容が右のメインに出る。件数はバッジで常に見える。',
  A:'外側の置き方：左に「プロジェクト列」と「全体の列（受信箱・要対応・環境・覚えていること）」を常に表示。　狙い：全プロジェクトが常に見え、1クリックで切替。型ごとにパネル構成が変わる“司令室”。（型セレクタで切替を試せます）',
  B:'外側の置き方：上部タブで「プロジェクト／受信箱／全体で対応／実行環境／覚えていること」を別画面にする。　狙い：切替はキーボード中心（Ctrl+K）。本体は進み具合が一目で分かる列。「概要」タブで案Aのパネルも見られる。',
  C:'外側の置き方：全体のホームから各プロジェクトに入る。ホームに受信箱・要対応・環境・全体の記憶が並ぶ。　狙い：今日やること・待っていることだけ。迷わず次の一手に着手するための最小表示。'};
-function switchTo(id){save();cur=id;gvB='proj';cHome=false;mru=[id,...mru.filter(x=>x!==id)];render()}
+function switchTo(id){save();gsel=null;cur=id;gvB='proj';cHome=false;mru=[id,...mru.filter(x=>x!==id)];render()}
 function save(){const s=document.querySelector('.scroll');if(s)stOf(cur).scroll=s.scrollTop;const a=document.getElementById('ask');if(a)stOf(cur).ask=a.value}
 function li(t,right){return `<div class="li"><div class="t">${t}</div>${right||''}</div>`}
 function card(title,body,cls,cnt){return `<section class="card ${cls||''}"><h2>${title}${cnt!=null?`<span class="cnt">${cnt}</span>`:''}</h2>${body}</section>`}
@@ -263,6 +268,18 @@ function viewA(){
    <div class="main">${head(p)}<div class="scroll">${dash(p)}</div></div>`;
 }
 const COLS=[['候補',['candidate']],['着手中',['running','waiting','failed']],['確認待ち',['review','merge','answer','draft']],['済み',['done']]];
+function viewA2(){
+  const gi=[['inbox','📥','受信箱（未振り分け）',INBOX.length],['attn','🔔','全体で対応が要るもの',gNeed().length+INBOX.length],['env','🖥','実行環境（共有）',0],['mem','🧠','覚えていること（全体）',0]];
+  const rail=`<div class="rail">${gi.map(g=>`<div class="ico g ${gsel===g[0]?'on':''}" data-gs="${g[0]}" title="${g[2]}">${g[1]}${g[3]?`<span class="badge">${g[3]}</span>`:''}</div>`).join('')}<div class="rsep"></div>
+   ${mru.map((id,i)=>{const q=P(id);const n=need(q).length;return `<div class="ico ${!gsel&&id===cur?'on':''}" data-p="${id}" title="プロジェクト：${esc(q.name)}（Alt+${i+1}）"><span class="pm">P</span>${esc(q.icon)}${n?`<span class="badge">${n}</span>`:''}<span class="n">${i<9?i+1:''}</span></div>`}).join('')}
+   <div class="ico" id="newp" title="新規プロジェクト">＋</div></div>`;
+  if(gsel){
+    const g=gi.find(x=>x[0]===gsel);
+    return `${rail}<div class="main"><div class="phead"><h1>${g[1]} ${g[2].replace(/（.*）/,'')}</h1><span class="pill">全体（プロジェクトの外）</span></div><div class="scroll"><div style="max-width:860px;display:grid;gap:14px" id="gmain">${G[gsel]()}</div></div></div>`;
+  }
+  const p=P(cur);
+  return `${rail}<div class="main">${head(p)}<div class="scroll">${dash(p)}</div></div>`;
+}
 function viewB(){
   const tabs=`<div class="gtabs">${Object.keys(GNAME).map(k=>`<button data-gv="${k}" class="${k===gvB?'on':''}">${GNAME[k]}${k==='inbox'?` (${INBOX.length})`:k==='attn'?` (${gNeed().length+INBOX.length})`:''}</button>`).join('')}</div>`;
   if(gvB!=='proj')return `<div class="main">${tabs}<div class="scroll"><div style="max-width:800px;margin:0 auto">${G[gvB]()}</div></div></div>`;
@@ -295,7 +312,7 @@ function viewC(){
 function render(){
   document.getElementById('tabs').innerHTML=Object.keys(MODES).map(k=>`<button data-m="${k}" class="${k===mode?'on':''}">${MODES[k]}</button>`).join('');
   document.getElementById('banner').textContent=AIMS[mode]+'　※ダミーデータ。操作は保存されません。';
-  document.getElementById('stage').innerHTML=mode==='A'?viewA():mode==='B'?viewB():viewC();
+  document.getElementById('stage').innerHTML=mode==='A2'?viewA2():mode==='A'?viewA():mode==='B'?viewB():viewC();
   const sc=document.querySelector('.scroll');if(sc)sc.scrollTop=stOf(cur).scroll;
 }
 function palList(){const q=document.getElementById('palq').value.trim().toLowerCase();return mru.map(id=>P(id)).filter(p=>!q||p.name.toLowerCase().includes(q)||TYPES[p.type].label.includes(q))}
@@ -316,7 +333,8 @@ document.addEventListener('click',e=>{
   if(t.id==='diaclose'||t.id==='dia'){document.getElementById('dia').hidden=true;return}
   if(t.id==='home'){save();cHome=true;render();return}
   if(c('[data-assign]')){const row=c('.li'),v=row.querySelector('select').value;if(!v)return;const id=c('[data-assign]').dataset.assign,i=INBOX.findIndex(x=>x.id===id);P(v).tasks.unshift({t:INBOX[i].t,s:'candidate'});INBOX.splice(i,1);save();render();return}
-  if(c('[data-g]')){e.preventDefault();const g=c('[data-g]').dataset.g;save();if(mode==='B')gvB=g;else if(mode==='C')cHome=true;render();return}
+  if(c('[data-gs]')){save();gsel=c('[data-gs]').dataset.gs;render();return}
+  if(c('[data-g]')){e.preventDefault();const g=c('[data-g]').dataset.g;save();if(mode==='A2')gsel=g;else if(mode==='B')gvB=g;else if(mode==='C')cHome=true;render();return}
   if(c('[data-gv]')){save();gvB=c('[data-gv]').dataset.gv;render();return}
   if(c('select'))return;
   if(c('[data-m]')){save();mode=c('[data-m]').dataset.m;render();return}
