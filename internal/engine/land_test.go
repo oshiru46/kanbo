@@ -151,7 +151,7 @@ func TestManualMerge(t *testing.T) {
 	ctx := context.Background()
 	h, repo, run := landing(t, store.Environment{ManualMerge: true}, false, nil)
 	open := openBranches(t, h)
-	if _, err := os.Stat(filepath.Join(repo, "NOTES.md")); !os.IsNotExist(err) || len(open) != 1 || !strings.Contains(open[0].Note, "自動では取り込まない") {
+	if _, err := os.Stat(filepath.Join(repo, "NOTES.md")); !os.IsNotExist(err) || len(open) != 1 || !strings.Contains(open[0].Note, "自動ではマージしない") {
 		t.Fatalf("stat: %v, open: %+v", err, open)
 	}
 	mustGit(t, repo, "merge", "-q", run.Branch)
@@ -206,7 +206,7 @@ func landingWith(t *testing.T, env *store.Environment, commands func(repo string
 // A check that fails before the merge keeps the work on its branch and says why; one that passes lets it in.
 func TestCheckBeforeMerge(t *testing.T) {
 	_, repo2, run2 := landingBefore(t, &store.Environment{}, "exit 7")
-	if run2.Landed != "" || !strings.Contains(run2.LandNote, "取り込み前の検査に失敗") || !strings.Contains(run2.LandNote, "終了コード 7") {
+	if run2.Landed != "" || !strings.Contains(run2.LandNote, "マージ前の検査に失敗") || !strings.Contains(run2.LandNote, "終了コード 7") {
 		t.Fatalf("landed %q (%s)", run2.Landed, run2.LandNote)
 	}
 	if _, err := os.Stat(filepath.Join(repo2, "NOTES.md")); err == nil {

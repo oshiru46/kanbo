@@ -334,12 +334,12 @@ function renderLists() {
   // Finished work Kanbo could not take in by itself: the human decides.
   const branches = (state.open_branches || []).map(b => `
     <div class="item">
-      <div class="row"><small>${esc(b.task_title)}</small><div class="spacer"></div>${pill(['取り込み待ち', 'wait'])}</div>
+      <div class="row"><small>${esc(b.task_title)}</small><div class="spacer"></div>${pill(['マージ待ち', 'wait'])}</div>
       <div>${esc(b.note || '変更がブランチに残っています')}</div>
       <small class="body">${esc(b.repo)} · ${esc(b.branch)}</small>
-      <div class="row" style="margin-top:6px"><button class="primary" data-branch-merge="${esc(b.task_id)}">取り込む</button><button data-branch-discard="${esc(b.task_id)}">捨てる</button><button data-open="${esc(b.task_id)}">タスクを見る</button></div>
+      <div class="row" style="margin-top:6px"><button class="primary" data-branch-merge="${esc(b.task_id)}">マージ</button><button data-branch-discard="${esc(b.task_id)}">捨てる</button><button data-open="${esc(b.task_id)}">タスクを見る</button></div>
     </div>`).join('');
-  $('#tasks').innerHTML = (waiting ? `<h2>実行の承認待ち</h2>${waiting}` : '') + (branches ? `<h2${waiting ? ' style="margin-top:18px"' : ''}>取り込み待ちの変更</h2>${branches}` : '') + (waiting || branches ? '<h2 style="margin-top:18px">タスク</h2>' : '') + (soon.length ? `<h2>期限が近い（${SOON_DAYS}日以内）</h2>${soon.map(card).join('')}<h2 style="margin-top:18px">そのほか</h2>` : '')
+  $('#tasks').innerHTML = (waiting ? `<h2>実行の承認待ち</h2>${waiting}` : '') + (branches ? `<h2${waiting ? ' style="margin-top:18px"' : ''}>マージ待ちの変更</h2>${branches}` : '') + (waiting || branches ? '<h2 style="margin-top:18px">タスク</h2>' : '') + (soon.length ? `<h2>期限が近い（${SOON_DAYS}日以内）</h2>${soon.map(card).join('')}<h2 style="margin-top:18px">そのほか</h2>` : '')
     + (rest.map(card).join('') || (soon.length ? '' : '<div class="empty">タスクはありません。</div>'));
 }
 
@@ -350,14 +350,14 @@ const OP_STATE = { pending: '承認待ち', allowed: '実行待ち', refused: '�
 
 // What became of the changes a step committed to its work branch.
 function landing(s) {
-  if (s.landed === "merged") return `<small>変更：${esc(s.land_note)}（作業用ブランチ <code>${esc(s.branch)}</code>）</small> <button data-branch-revert="${esc(s.task_id)}">取り込みを取り消す</button>`;
+  if (s.landed === "merged") return `<small>変更：${esc(s.land_note)}（作業用ブランチ <code>${esc(s.branch)}</code>）</small> <button data-branch-revert="${esc(s.task_id)}">マージを取り消す</button>`;
   if (s.landed) return `<small>変更：${esc(s.land_note)}（作業用ブランチ <code>${esc(s.branch)}</code>）</small>`;
-  return `<div class="notice ${s.land_note ? 'warn' : ''}">変更は作業用ブランチ <code>${esc(s.branch)}</code> にあります。${s.land_note ? 'まだ取り込んでいません：' + esc(s.land_note) + '。' : 'タスクのステップがすべて終わると、自動で取り込みます。'}
-    <div class="row" style="margin-top:6px"><button data-branch-merge="${esc(s.task_id)}">今すぐ取り込む</button><button data-branch-discard="${esc(s.task_id)}">捨てる</button></div></div>`;
+  return `<div class="notice ${s.land_note ? 'warn' : ''}">変更は作業用ブランチ <code>${esc(s.branch)}</code> にあります。${s.land_note ? 'まだマージしていません：' + esc(s.land_note) + '。' : 'タスクのステップがすべて終わると、自動でマージます。'}
+    <div class="row" style="margin-top:6px"><button data-branch-merge="${esc(s.task_id)}">今すぐマージ</button><button data-branch-discard="${esc(s.task_id)}">捨てる</button></div></div>`;
 }
 
 // What a run may do beyond changing files in its work folder, as a short warning.
-const runNotes = w => (w.allow_shell ? ' · コマンドを実行します' : '') + (w.will_push ? ' · 作業用ブランチを push します' : '') + (w.will_merge ? ' · 終わったら自動で取り込みます' : '');
+const runNotes = w => (w.allow_shell ? ' · コマンドを実行します' : '') + (w.will_push ? ' · 作業用ブランチを push します' : '') + (w.will_merge ? ' · 終わったら自動でマージます' : '');
 
 // Agent picker shown next to the re-run buttons. "keep" sends no change; "" returns the task to the default.
 const KEEP = 'keep';
@@ -884,7 +884,7 @@ const PANELS = {
   devActive: (p, a) => taskPanel('進行中の実装', a.tasks.filter(t => t.state === 'running' || t.state === 'triaged')),
   waiting: (p, a) => taskPanel('相手の返事待ち・回答待ち', a.tasks.filter(t => t.state === 'waiting_human')),
   drafts: (p, a) => taskPanel('確認待ちの下書き', a.tasks.filter(t => t.state === 'awaiting_approval')),
-  branches: (p, a) => { const l = stepsOf(a).filter(s => s.branch && !s.landed); return panelCard('取り込み前のブランチ', l.slice(0, 8).map(s => `<div class="li"><code>${esc(s.branch)}</code><span style="flex:1;min-width:0">${esc(s.task.title)}</span><button data-open-task="${esc(s.task.id)}">開く</button></div>`).join(''), l.length); },
+  branches: (p, a) => { const l = stepsOf(a).filter(s => s.branch && !s.landed); return panelCard('マージ前のブランチ', l.slice(0, 8).map(s => `<div class="li"><code>${esc(s.branch)}</code><span style="flex:1;min-width:0">${esc(s.task.title)}</span><button data-open-task="${esc(s.task.id)}">開く</button></div>`).join(''), l.length); },
   failed: (p, a) => { const l = stepsOf(a).filter(s => s.state === 'failed'); return panelCard('失敗したステップ', l.slice(0, 8).map(s => `<div class="li">${pill(STEP_STATE.failed)}<span style="flex:1;min-width:0">${esc(s.title)}<br><small>${esc(s.task.title)}</small></span><button data-open-task="${esc(s.task.id)}">開く</button></div>`).join(''), l.length); },
   candidates: p => { const l = p.candidates.filter(c => c.state === 'open'); return panelCard('候補', l.slice(0, 6).map(c => `<div class="li"><span style="flex:1;min-width:0">${esc(c.title)}</span></div>`).join('') + (kindOf(p).tabs.includes('candidates') ? '<div><button data-ptab="candidates">候補のタブへ</button></div>' : ''), l.length); },
   env: p => panelCard('実行環境', `<div>${esc((projectData.environments.find(e => e.id === p.environment_id) || {}).name || 'ルールと既定に任せる')}</div>${p.repo ? `<small>リポジトリ：<code>${esc(p.repo)}</code></small>` : ''}<div><button data-goto-set="envs">実行環境の設定へ</button></div>`),
@@ -1076,13 +1076,13 @@ function renderEnvs() {
       <small>「このツールを入れて」「設定を確かめて」のような、リポジトリの変更ではない依頼を、エージェントがこの環境でコマンドを実行してこなします。オフのときは、手順を文章で答えます。コマンドはこの環境のどこにでも届くので、実行の前に承認待ちで止まります（「承認なしで実行する」がオンで、自分で書いた依頼のときを除く）。</small>
       <label class="row" style="gap:5px"><input type="checkbox" data-f="auto_ops"${e.auto_ops ? 'checked' : ''}> 頼まれた操作を承認なしで実行する</label>
       <small>エージェントは、作業フォルダの外に届くコマンド（ツールのインストールなど）を自分では実行せず、Kanbo に頼みます。オフのときは、コマンドを見て「実行する」か「見送る」を選びます。オンにすると確認なしで実行されます（人から届いた文面を含むタスクは、必ず承認待ちになります）。</small>
-      <label class="row" style="gap:5px"><input type="checkbox" data-f="manual_merge" ${e.manual_merge ? 'checked' : ''}> 変更を自動で取り込まない</label>
-      <small>オフのとき、タスクのステップがすべて成功すると、変更を元のブランチに自動で取り込みます。衝突などで取り込めないときだけ、タスクの一覧に出ます。</small>
-      <label>push してよいリポジトリ（1行に1つ。空なら push しない。push するのは作業用ブランチだけ。取り込み後の push は下の欄で別に選ぶ）<textarea data-f="push_repos" style="min-height:40px" placeholder="例：${e.kind === 'wsl' ? '/home/you/src/kanbo' : 'D:\\workspace\\kanbo'}">${esc((e.push_repos || []).join('\n'))}</textarea></label>
-      <label>取り込み後に、取り込み先のブランチ（main など）も push するリポジトリ（1行に1つ。上の「push してよい」にも入れたものだけ有効。空なら手作業のまま。強制 push はしない）<textarea data-f="release_push_repos" style="min-height:40px">${esc((e.release_push_repos || []).join('\n'))}</textarea></label>
-      <label>取り込む前に実行する検査のコマンド（作業用ブランチで実行し、失敗したら取り込まない。1行に1つ、「リポジトリのフォルダ =&gt; コマンド」の形。空なら何もしない）<textarea data-f="before_merge" style="min-height:40px" placeholder="例：${e.kind === 'wsl' ? '/home/you/src/kanbo =&gt; go vet ./...' : 'D:\\workspace\\kanbo =&gt; go vet ./...'}">${esc((e.before_merge || []).map(c => c.repo + ' => ' + c.command).join('\n'))}</textarea></label>
-      <label>取り込んだ後に実行するコマンド（1行に1つ、「リポジトリのフォルダ =&gt; コマンド」の形。空なら何もしない）<textarea data-f="after_merge" style="min-height:40px" placeholder="例：${e.kind === 'wsl' ? '/home/you/src/kanbo =&gt; make install' : 'D:\\workspace\\kanbo =&gt; powershell -File scripts\\redeploy.ps1'}">${esc((e.after_merge || []).map(c => c.repo + ' => ' + c.command).join('\n'))}</textarea></label>
-      <small>変更を取り込んだ直後に、そのリポジトリのフォルダで実行します（ビルドや再起動など）。承認は求めません。</small>
+      <label class="row" style="gap:5px"><input type="checkbox" data-f="manual_merge" ${e.manual_merge ? 'checked' : ''}> 変更を自動でマージしない</label>
+      <small>オフのとき、タスクのステップがすべて成功すると、変更を元のブランチに自動でマージます。衝突などでマージできないときだけ、タスクの一覧に出ます。</small>
+      <label>push してよいリポジトリ（1行に1つ。空なら push しない。push するのは作業用ブランチだけ。マージ後の push は下の欄で別に選ぶ）<textarea data-f="push_repos" style="min-height:40px" placeholder="例：${e.kind === 'wsl' ? '/home/you/src/kanbo' : 'D:\\workspace\\kanbo'}">${esc((e.push_repos || []).join('\n'))}</textarea></label>
+      <label>マージ後に、マージ先のブランチ（main など）も push するリポジトリ（1行に1つ。上の「push してよい」にも入れたものだけ有効。空なら手作業のまま。強制 push はしない）<textarea data-f="release_push_repos" style="min-height:40px">${esc((e.release_push_repos || []).join('\n'))}</textarea></label>
+      <label>マージする前に実行する検査のコマンド（作業用ブランチで実行し、失敗したらマージしない。1行に1つ、「リポジトリのフォルダ =&gt; コマンド」の形。空なら何もしない）<textarea data-f="before_merge" style="min-height:40px" placeholder="例：${e.kind === 'wsl' ? '/home/you/src/kanbo =&gt; go vet ./...' : 'D:\\workspace\\kanbo =&gt; go vet ./...'}">${esc((e.before_merge || []).map(c => c.repo + ' => ' + c.command).join('\n'))}</textarea></label>
+      <label>マージした後に実行するコマンド（1行に1つ、「リポジトリのフォルダ =&gt; コマンド」の形。空なら何もしない）<textarea data-f="after_merge" style="min-height:40px" placeholder="例：${e.kind === 'wsl' ? '/home/you/src/kanbo =&gt; make install' : 'D:\\workspace\\kanbo =&gt; powershell -File scripts\\redeploy.ps1'}">${esc((e.after_merge || []).map(c => c.repo + ' => ' + c.command).join('\n'))}</textarea></label>
+      <small>変更をマージした直後に、そのリポジトリのフォルダで実行します（ビルドや再起動など）。承認は求めません。</small>
       <div class="row"><small>テストは、今の入力内容（保存前でも）で確かめます。エージェントを実際に1回動かすので、1分ほどかかることがあります。</small><div class="spacer"></div><button data-env-test>テスト</button><button data-env-save>保存</button><button data-env-delete>削除</button></div>
       <div data-env-result aria-live="polite"></div>
     </div>`).join('') || '<div class="empty">実行環境がありません。コーディングのステップは実行先が決まりません。</div>';
@@ -1149,8 +1149,8 @@ document.addEventListener('click', e => {
   if (settle) {
     const merge = settle.hasAttribute('data-branch-merge');
     const revert = settle.hasAttribute('data-branch-revert');
-    if (revert && !confirm('この取り込みを打ち消す revert コミットを作ります。')) return;
-    if (!merge && !revert && !confirm('このタスクの作業用ブランチを削除します。取り込んでいない変更は失われます。')) return;
+    if (revert && !confirm('このマージを打ち消す revert コミットを作ります。')) return;
+    if (!merge && !revert && !confirm('このタスクの作業用ブランチを削除します。マージしていない変更は失われます。')) return;
     showError(null);
     const again = () => view === 'graph' ? loadGraph() : refresh();
     // On a refusal the reason is also noted on the branch, so the screen is reloaded either way.

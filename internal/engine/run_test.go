@@ -150,7 +150,7 @@ func TestCodingStepRunsAfterApproval(t *testing.T) {
 	if out, _ := git(ctx, repo, "branch", "--list", "kanbo/*"); out != "" || run.Landed != store.LandMerged {
 		t.Errorf("the work branch must be gone: %q, landed %q (%s)", out, run.Landed, run.LandNote)
 	}
-	if in := h.llm.calls[len(h.llm.calls)-1].Input; !strings.Contains(in, "に取り込みました") {
+	if in := h.llm.calls[len(h.llm.calls)-1].Input; !strings.Contains(in, "にマージました") {
 		t.Errorf("the answer must be told that the change was taken in: %s", in)
 	}
 	if _, err := os.Stat(coder.calls[0].Dir); !os.IsNotExist(err) {
