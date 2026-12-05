@@ -389,11 +389,13 @@ type GraphTask struct {
 }
 
 // ListGraph returns the tasks that have steps, newest first. Finished tasks are left out unless includeDone.
-func (s *Store) ListGraph(ctx context.Context, includeDone bool, limit int) ([]GraphTask, error) {
+// With a projectID, only that project's tasks are returned (see projectTasks); the limit applies to those.
+func (s *Store) ListGraph(ctx context.Context, includeDone bool, projectID string, limit int) ([]GraphTask, error) {
 	out := []GraphTask{}
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT id,title,state,category,plan_rev FROM tasks
-			WHERE plan_rev>0 AND (?1 OR state<>?2) ORDER BY created_at DESC, id DESC LIMIT ?3`, includeDone, TaskDone, limit)
+			WHERE plan_rev>0 AND (?1 OR state<>?2) AND (?4='' OR id IN (`+projectTasks+`4))
+			ORDER BY created_at DESC, id DESC LIMIT ?3`, includeDone, TaskDone, limit, projectID)
 		if err != nil {
 			return err
 		}

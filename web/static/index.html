@@ -69,6 +69,9 @@ p.muted{margin:0 0 10px}
 .graphbody{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 340px}
 #lanes{overflow:auto;padding:14px 18px}
 #stepDetail{border-left:1px solid var(--line);padding:14px;overflow:auto}
+.pgraph{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px;align-items:start;margin-bottom:8px}
+.pgraph .lanes{overflow-x:auto;min-width:0}
+.pgraph .stepdetail{position:sticky;top:0;max-height:calc(100vh - 80px);overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:12px 14px}
 .lane{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:12px 14px;margin-bottom:14px}
 .lanetitle{cursor:pointer}.lanetitle:hover{color:var(--accent)}
 .canvas{position:relative;margin-top:12px}
@@ -85,7 +88,7 @@ p.muted{margin:0 0 10px}
 .nodemeta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @keyframes pulse{50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 30%,transparent)}}
 @media (prefers-reduced-motion: reduce){.node.running{animation:none}}
-@media(max-width:980px){.graphbody{grid-template-columns:1fr}#stepDetail{border-left:0;border-top:1px solid var(--line)}}
+@media(max-width:980px){.graphbody{grid-template-columns:1fr}#stepDetail{border-left:0;border-top:1px solid var(--line)}.pgraph{grid-template-columns:minmax(0,1fr)}.pgraph .stepdetail{position:static;max-height:none}}
 
 /* left rail: projects and the items outside them in one narrow column */
 #rail{flex:none;width:60px;display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 0;border-right:1px solid var(--line);background:var(--panel);overflow-y:auto;overflow-x:hidden}
@@ -178,10 +181,11 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
 </div>
 <section id="graph" hidden>
   <div class="row graphbar">
+    <select id="graphProject" aria-label="プロジェクト"></select>
     <select id="graphCategory" aria-label="分類"></select>
     <label class="row" style="gap:5px"><input type="checkbox" id="graphAll"> 完了したタスクも表示</label>
     <div class="spacer"></div>
-    <small>左から右へ進みます。同じ列のステップは並列に動けます。実線の矢印：前段の成功が必要。破線：前段が終わればよい。同じ色の帯：同じ排他資源（同時には動かない）。</small>
+    <small id="graphLegend"></small>
   </div>
   <div class="graphbody">
     <div id="lanes"></div>
@@ -529,11 +533,20 @@ const STEP_STATE = {
 };
 const NODE_W = 210, NODE_H = 64, GAP_X = 56, GAP_Y = 14;
 let graph = { tasks: [], categories: [], environments: [] };
-const graphEnvName = id => (graph.environments.find(e => e.id === id) || {}).name || '';
-let graphFilter = { category: '', all: false };
+// The graph is drawn in two places: for all tasks (or one project's) in the ⚡ view, and for the project on
+// show in its 「AIの処理」 tab. projGraph holds the latter per project; shownGraph is the one on the screen.
+const projGraph = {};
+const shownGraph = () => view === 'project' ? projGraph[curProject] || { tasks: [], categories: graph.categories, environments: graph.environments } : graph;
+const graphEnvName = id => (shownGraph().environments.find(e => e.id === id) || {}).name || '';
+// The category and "finished too" are shared by both places; the project is the ⚡ view's own choice.
+let graphFilter = { category: '', all: false, project: '' };
 let pickedStep = null;
+const graphLegend = '左から右へ進みます。同じ列のステップは並列に動けます。実線の矢印：前段の成功が必要。破線：前段が終わればよい。同じ色の帯：同じ排他資源（同時には動かない）。';
+$('#graphLegend').textContent = graphLegend;
 
-const categoryLabel = key => (graph.categories.find(c => c.key === key) || {}).label || key || '未分類';
+const categoryLabel = key => (shownGraph().categories.find(c => c.key === key) || {}).label || key || '未分類';
+const categoryOptions = g => `<option value="">すべての分類</option>` +
+  g.categories.map(c => `<option value="${esc(c.key)}" ${c.key === graphFilter.category ? 'selected' : ''}>${esc(c.label)}</option>`).join('');
 // A stable colour per resource name, so the same resource looks the same in every lane.
 function resourceColor(name) {
   let h = 0;
@@ -564,12 +577,11 @@ function layoutLane(steps) {
   return { nodes, edges, width, height };
 }
 
-function renderGraph() {
-  $('#graphCategory').innerHTML = `<option value="">すべての分類</option>` +
-    graph.categories.map(c => `<option value="${esc(c.key)}" ${c.key === graphFilter.category ? 'selected' : ''}>${esc(c.label)}</option>`).join('');
+// The lanes of a graph's tasks, those with a step of the chosen category. Empty when there is none.
+function lanesHTML(g) {
   const match = s => !graphFilter.category || s.category === graphFilter.category;
-  const lanes = graph.tasks.filter(t => t.steps.some(match));
-  $('#lanes').innerHTML = lanes.map(t => {
+  const lanes = g.tasks.filter(t => t.steps.some(match));
+  return lanes.map(t => {
     const { nodes, edges, width, height } = layoutLane(t.steps);
     const running = t.steps.filter(s => s.state === 'running').length;
     const paths = edges.map(e => {
@@ -589,13 +601,15 @@ function renderGraph() {
         <svg width="${width}" height="${height}"><defs><marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrowhead"/></marker></defs>${paths}</svg>
         ${boxes}
       </div></div>`;
-  }).join('') || `<div class="empty">${graph.tasks.length ? 'この分類のステップはありません。' : 'AIが処理したタスクはまだありません。'}</div>`;
-
-  const s = graph.tasks.flatMap(t => t.steps).find(s => s.id === pickedStep);
-  $('#stepDetail').innerHTML = !s ? '<small>ステップを選ぶと、指示と結果がここに表示されます。</small>' : `
+  }).join('');
+}
+// The picked step of a graph: what it was told, where it runs, what came of it.
+function stepDetailHTML(g) {
+  const s = g.tasks.flatMap(t => t.steps).find(s => s.id === pickedStep);
+  return !s ? '<small>ステップを選ぶと、指示と結果がここに表示されます。</small>' : `
     <div class="row"><b>${esc(s.title)}</b>${pill(STEP_STATE[s.state] || [s.state, ''])}<small>${esc(categoryLabel(s.category))}${seconds(s) ? ' · ' + seconds(s) : ''}${s.resource ? ' · 排他：' + esc(s.resource) : ''}</small></div>
     ${s.category === 'coding' ? `<h3>実行先</h3>
-      <div class="row"><select id="stepEnv" aria-label="実行環境" style="flex:1;min-width:0"><option value="">未定</option>${graph.environments.map(e => `<option value="${esc(e.id)}" ${e.id === s.environment_id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select><button data-step-env>変更</button></div>
+      <div class="row"><select id="stepEnv" aria-label="実行環境" style="flex:1;min-width:0"><option value="">未定</option>${g.environments.map(e => `<option value="${esc(e.id)}" ${e.id === s.environment_id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select><button data-step-env>変更</button></div>
       <small>${esc(s.environment_note)}${s.repo ? ' · 場所：' + esc(s.repo) : ''}</small>
       ${s.state === 'running' ? `<div class="notice warn">このステップはエージェントが作業中です。止めると、ここまでの変更を作業用ブランチに残すか、捨てるかを選べます。<div class="row" style="margin-top:6px"><button data-step-stop="${esc(s.id)}" data-keep>止める（変更を残す）</button><button data-step-stop="${esc(s.id)}" data-discard>止めて変更を捨てる</button></div></div>` : ''}
       ${s.state === 'approval' && stepLog.id === s.id && stepLog.questions.some(q => !q.answered) ? `<div class="notice warn">${stepQuestion(s.id, stepLog.questions.find(q => !q.answered))}</div>`
@@ -611,8 +625,26 @@ function renderGraph() {
     ${s.diff ? `<details><summary>変更の差分</summary><pre class="diff">${esc(s.diff)}</pre></details>` : ''}`;
 }
 
+function renderGraph() {
+  const projects = projectData.projects || [];
+  $('#graphProject').innerHTML = `<option value="">すべてのプロジェクト</option>` +
+    projects.map(p => `<option value="${esc(p.id)}" ${p.id === graphFilter.project ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+  $('#graphProject').hidden = !projects.length;
+  $('#graphCategory').innerHTML = categoryOptions(graph);
+  $('#graphAll').checked = graphFilter.all;
+  $('#lanes').innerHTML = lanesHTML(graph) || `<div class="empty">${graph.tasks.length ? 'この分類のステップはありません。' : graphFilter.project ? `このプロジェクトのタスクで、AIが処理${graphFilter.all ? 'した' : 'している'}ものはありません。` : 'AIが処理したタスクはまだありません。'}</div>`;
+  $('#stepDetail').innerHTML = stepDetailHTML(graph);
+}
+// Draws the graph where it is on show.
+const drawGraph = () => view === 'project' ? renderProjects() : renderGraph();
+const graphQuery = project => { const q = [graphFilter.all ? 'all=1' : '', project ? 'project=' + encodeURIComponent(project) : ''].filter(Boolean).join('&'); return '/api/graph' + (q ? '?' + q : ''); };
+
 async function loadGraph() {
-  graph = await api('GET', '/api/graph' + (graphFilter.all ? '?all=1' : ''));
+  // A project that is gone is no longer a choice. (Until the projects are loaded, the choice is kept.)
+  if (graphFilter.project && (projectData.projects || []).length && !projectData.projects.some(p => p.id === graphFilter.project)) graphFilter.project = '';
+  const q = graphQuery(graphFilter.project), g = await api('GET', q);
+  if (q !== graphQuery(graphFilter.project)) return;   // the choice changed while waiting; a newer load is on its way
+  graph = g;
   renderGraph();
   await loadStepLog();
 }
@@ -634,7 +666,7 @@ new MutationObserver(() => {
   if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
 }).observe(document.body, { childList: true, subtree: true });
 async function loadStepLog() {
-  const s = graph.tasks.flatMap(t => t.steps).find(s => s.id === pickedStep);
+  const s = shownGraph().tasks.flatMap(t => t.steps).find(s => s.id === pickedStep);
   if (!s || s.category !== 'coding') return;
   const id = s.id, r = await api('GET', `/api/steps/${encodeURIComponent(id)}/log`);
   if (id !== pickedStep) return;
@@ -643,7 +675,7 @@ async function loadStepLog() {
   const grew = stepLog.id !== id || stepLog.lines.length !== r.lines.length || stepLog.operations.map(key).join() !== ops.map(key).join()
     || stepLog.questions.map(q => q.id + '' + q.answered).join() !== qs.map(q => q.id + '' + q.answered).join() || stepLog.shots.join() !== shots.join();
   stepLog = { id, lines: r.lines, operations: ops, questions: qs, shots };
-  if (grew) renderGraph();
+  if (grew) drawGraph();
 }
 
 // The views share the page: the task panes, the step graph, a project, or the settings.
@@ -805,9 +837,18 @@ async function loadProjects() {
     try { projAct[curProject] = (await api('GET', '/api/projects/' + encodeURIComponent(curProject) + '/activity')).activity; } catch (err) { showError(err); }
   }
   if (view === 'project' && projTab[curProject] === 'artifacts' && artOf(curProject).list) await fetchArtifacts(curProject);
+  const graphOn = view === 'project' && projTab[curProject] === 'processing';
+  if (graphOn) await fetchProjectGraph(curProject);
   await loadInlineTasks();
   renderRail();
   if (view === 'project') renderProjects();
+  if (view === 'graph' && $('#graphProject').options.length !== projectData.projects.length + 1) renderGraph();   // its choice of projects
+  if (graphOn) await loadStepLog();
+}
+// The step graph of one project, for its 「AIの処理」 tab.
+async function fetchProjectGraph(id) {
+  const all = graphFilter.all;
+  try { const g = await api('GET', graphQuery(id)); if (all === graphFilter.all) projGraph[id] = g; } catch (err) { showError(err); }
 }
 // Tasks of candidates that wait for the human are answered in the project screen itself: their detail is kept here.
 const inlineTask = {}, inlineDraft = {};
@@ -1003,10 +1044,23 @@ function projectBoard(a) {
   const col = (title, list) => `<div><h2>${title}（${list.length}）</h2>${list.map(t => `<div class="item"><div class="row">${pill(TASK_STATE[t.state] || [t.state, ''])}<div class="spacer"></div><small>${time(t.updated_at)}</small></div><div>${esc(t.title)}</div><div class="row" style="margin-top:6px"><button data-open-task="${esc(t.id)}">タスクを開く</button></div>${openBranchOf(t.id) ? branchNotice(openBranchOf(t.id)) : ''}</div>`).join('') || '<div class="empty">なし</div>'}</div>`;
   return `<div class="board">${col('あなたの番', a.tasks.filter(t => NEEDS_ME.includes(t.state)))}${col('進行中', a.tasks.filter(t => t.state === 'running' || t.state === 'triaged'))}${col('完了', a.tasks.filter(t => t.state === 'done'))}</div>`;
 }
-function projectProcessing(a) {
+// The step graph of the project's tasks: the same drawing as the ⚡ view, which shows all projects.
+function projectGraph(p) {
+  const g = projGraph[p.id];
+  if (!g) return '<div class="empty">図を読み込み中…</div>';
+  return `<div class="row" style="margin:0 0 8px"><select data-pgraph-category aria-label="分類">${categoryOptions(g)}</select>
+      <label class="row" style="gap:5px"><input type="checkbox" data-pgraph-all ${graphFilter.all ? 'checked' : ''}> 完了したタスクも表示</label>
+      <div class="spacer"></div><button data-pgraph-whole title="すべてのプロジェクトのタスクを、同じ図で見ます">⚡ 全体の図を開く</button></div>
+    <small class="body" style="display:block;margin-bottom:10px">${graphLegend}</small>
+    <div class="pgraph"><div class="lanes">${lanesHTML(g) || `<div class="empty">${g.tasks.length ? 'この分類のステップはありません。' : graphFilter.all ? 'このプロジェクトのタスクで、AIが処理したものはまだありません。' : 'いま進んでいるタスクはありません。「完了したタスクも表示」で、済んだものも見られます。'}</div>`}</div>
+      <aside class="stepdetail">${stepDetailHTML(g)}</aside></div>`;
+}
+function projectProcessing(p, a) {
   const c = a.counts || {}, live = s => ['queued', 'running', 'approval', 'failed'].includes(s.state);
   const stepLine = s => `<div class="li">${pill(STEP_STATE[s.state] || [s.state, ''])}<span style="flex:1;min-width:0;overflow-wrap:anywhere">${esc(s.title)}${s.error ? `<br><small>${esc(s.error)}</small>` : ''}${s.branch ? `<br><small><code>${esc(s.branch)}</code></small>` : ''}</span><small>${s.started_at ? time(s.started_at) : ''}</small></div>`;
-  return `<div class="row" style="margin:12px 0">${['running', 'queued', 'approval', 'failed', 'done'].map(k => `<span>${pill(STEP_STATE[k])} <b>${c[k] || 0}</b></span>`).join('')}<small>このプロジェクトの候補から始まったタスクの、いまのラウンドのステップです。</small></div>
+  return `<div class="row" style="margin:12px 0">${['running', 'queued', 'approval', 'failed', 'done'].map(k => `<span>${pill(STEP_STATE[k])} <b>${c[k] || 0}</b></span>`).join('')}<small>このプロジェクトの候補や「秘書に指示する」から始まったタスクの、いまのラウンドのステップです。</small></div>
+    ${projectGraph(p)}
+    <h3>タスクごとの一覧</h3>
     ${a.tasks.map(t => { const liveSteps = t.steps.filter(live), rest = t.steps.filter(s => !live(s)); return `
       <div class="item"><div class="row">${pill(TASK_STATE[t.state] || [t.state, ''])}<b style="flex:1;min-width:0">${esc(t.title)}</b><button data-open-task="${esc(t.id)}">タスクを開く</button></div>
         ${openBranchOf(t.id) ? branchNotice(openBranchOf(t.id)) : ''}${liveSteps.map(stepLine).join('')}${rest.length ? `<details><summary><small>ほかのステップ（${rest.length}件）</small></summary>${rest.map(stepLine).join('')}</details>` : ''}${t.steps.length ? '' : '<small>ステップはまだありません。</small>'}</div>`; }).join('') || '<div class="empty">AIの処理はまだありません。</div>'}`;
@@ -1043,7 +1097,7 @@ function renderProjects() {
   const tabs = kind.tabs.flatMap(t => t === 'settings' ? ['artifacts', t] : [t]);
   const tab = tabs.includes(projTab[p.id]) ? projTab[p.id] : tabs[0];
   const body = tab === 'overview' ? `<div class="panels">${[...kind.panels.filter(n => PANELS[n]).map(n => PANELS[n](p, a)), memoryPanel()].join('')}</div>`
-    : tab === 'board' ? projectBoard(a) : tab === 'processing' ? projectProcessing(a) : tab === 'candidates' ? projectCandidates(p) : tab === 'artifacts' ? projectArtifacts(p) : projectSettings(p);
+    : tab === 'board' ? projectBoard(a) : tab === 'processing' ? projectProcessing(p, a) : tab === 'candidates' ? projectCandidates(p) : tab === 'artifacts' ? projectArtifacts(p) : projectSettings(p);
   $('#whereMeta').innerHTML = `<span class="pill">進め方：${esc(kind.label)}</span>${p.repo ? `<span class="pill" style="overflow:hidden;text-overflow:ellipsis">${esc(p.repo)}</span>` : ''}`;
   const html = `
     <div class="pscreen" data-project="${esc(p.id)}">
@@ -1147,7 +1201,8 @@ $('#projectList').addEventListener('click', e => {
   }
   const id = project.dataset.project, url = '/api/projects/' + encodeURIComponent(id);
   const ptab = has('[data-ptab]');
-  if (ptab) { projTab[project.dataset.project] = ptab.dataset.ptab; return renderProjects(); }
+  if (ptab) { projTab[project.dataset.project] = ptab.dataset.ptab; renderProjects(); return ptab.dataset.ptab === 'processing' ? loadProjects().catch(showError) : undefined; }
+  if (has('[data-pgraph-whole]')) { graphFilter.project = ''; return showView('graph'); }
   if (has('[data-art-reload]')) return loadArtifacts(id);
   {
     const art = has('[data-art]'), s = artOf(id);
@@ -1353,7 +1408,8 @@ document.addEventListener('click', e => {
   }
   if (e.target.closest('[data-step-env]')) {
     showError(null);
-    return api('PUT', `/api/steps/${encodeURIComponent(pickedStep)}/environment`, { environment_id: $('#stepEnv').value }).then(loadGraph).catch(showError);
+    return api('PUT', `/api/steps/${encodeURIComponent(pickedStep)}/environment`, { environment_id: e.target.closest('[data-step-env]').previousElementSibling.value })   // the select beside the button: a hidden view may hold another
+      .then(() => view === 'graph' ? loadGraph() : refresh()).catch(showError);
   }
 });
 // "モデル名を入力…" in an agent select: any model the CLI knows can be named, so a new one needs no change
@@ -1403,7 +1459,7 @@ document.addEventListener('click', e => {
   const promote = e.target.closest('[data-promote]');
   if (promote) return act(() => api('POST', `/api/events/${encodeURIComponent(promote.dataset.promote)}/promote`, {}));
   const step = e.target.closest('[data-step]');
-  if (step) { pickedStep = step.dataset.step; renderGraph(); return loadStepLog().catch(showError); }
+  if (step) { pickedStep = step.dataset.step; drawGraph(); return loadStepLog().catch(showError); }
   const lane = e.target.closest('[data-open-task]');
   if (lane) { selected = lane.dataset.openTask; renderedKey = ''; return showView('tasks'); }
   const open = e.target.closest('[data-open]');
@@ -1435,6 +1491,11 @@ document.addEventListener('click', e => {
 
 $('#graphCategory').addEventListener('change', e => { graphFilter.category = e.target.value; renderGraph(); });
 $('#graphAll').addEventListener('change', e => { graphFilter.all = e.target.checked; refresh().catch(showError); });
+$('#graphProject').addEventListener('change', e => { graphFilter.project = e.target.value; loadGraph().catch(showError); });
+$('#projectList').addEventListener('change', e => {
+  if (e.target.matches('[data-pgraph-category]')) { graphFilter.category = e.target.value; renderProjects(); }
+  if (e.target.matches('[data-pgraph-all]')) { graphFilter.all = e.target.checked; loadProjects().catch(showError); }
+});
 
 $('#recheck').addEventListener('click', () => act(loadMeta));
 $('#setNotify').addEventListener('change', e => act(async () => { await api('PUT', '/api/settings', { notifications: e.target.checked ? 'on' : 'off' }); await loadMeta(); }));

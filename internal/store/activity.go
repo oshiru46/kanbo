@@ -47,6 +47,11 @@ type ProjectActivity struct {
 
 const maxActivityTasks = 100
 
+// projectTasks selects the ids of a project's tasks: those its candidates were started as. An instruction
+// given in the project's screen is listed as a started candidate too, so its task is among them. It ends
+// in the parameter of the project's id, so that a query with numbered parameters can put the number after it.
+const projectTasks = `SELECT COALESCE(NULLIF(c.task_id,''), (SELECT e.task_id FROM events e WHERE e.id=c.event_id)) FROM candidates c WHERE c.project_id=?`
+
 // ProjectActivity returns the state of the AI's work on the project's tasks.
 func (s *Store) ProjectActivity(ctx context.Context, projectID string) (ProjectActivity, error) {
 	a := ProjectActivity{ProjectID: projectID, Counts: map[string]int{}, Tasks: []ActivityTask{}}
@@ -57,8 +62,7 @@ func (s *Store) ProjectActivity(ctx context.Context, projectID string) (ProjectA
 		} else if n == 0 {
 			return ErrNotFound
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT t.id, t.title, t.state, t.updated_at, t.plan_rev FROM tasks t WHERE t.plan_rev>0 AND t.id IN (
-			SELECT COALESCE(NULLIF(c.task_id,''), (SELECT e.task_id FROM events e WHERE e.id=c.event_id)) FROM candidates c WHERE c.project_id=?)
+		rows, err := tx.QueryContext(ctx, `SELECT t.id, t.title, t.state, t.updated_at, t.plan_rev FROM tasks t WHERE t.plan_rev>0 AND t.id IN (`+projectTasks+`)
 			ORDER BY t.updated_at DESC, t.id DESC`, projectID)
 		if err != nil {
 			return err

@@ -418,9 +418,10 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 }
 
 // graph returns the tasks that have AI steps, each with the steps of its current round.
-// Finished tasks are included only with ?all=1.
+// Finished tasks are included only with ?all=1. With ?project=<id>, only that project's tasks are returned:
+// the newest 100 of them, not those among the newest 100 of all.
 func (s *Server) graph(w http.ResponseWriter, r *http.Request) {
-	tasks, err := s.Store.ListGraph(r.Context(), r.URL.Query().Get("all") == "1", 100)
+	tasks, err := s.Store.ListGraph(r.Context(), r.URL.Query().Get("all") == "1", r.URL.Query().Get("project"), 100)
 	if err != nil {
 		writeErr(w, err)
 		return
