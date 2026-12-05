@@ -166,7 +166,16 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	existed := verr == nil
 	h.removeAll(ctx, wt) // left behind by an attempt that was cut short
 	h.git(ctx, t.root, "worktree", "prune")
-	add := []string{"worktree", "add", "-b", branch, wt, "HEAD"}
+	// Where the work starts, and so where it goes when it is done: what the repository has checked out, or
+	// the branch the environment keeps a home for (see home.go).
+	start, base := "HEAD", homeBranch(ctx, h, t.env, t.root)
+	if base != "" && !existed {
+		if _, err := ensureHome(ctx, h, e.WorkRoot, t.root, base); err != nil {
+			return fail(err.Error())
+		}
+		start = "refs/heads/" + base
+	}
+	add := []string{"worktree", "add", "-b", branch, wt, start}
 	if existed {
 		add = []string{"worktree", "add", wt, branch}
 	}
@@ -176,7 +185,10 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	}
 	if !existed {
 		// Remember where the work started: that is where it is taken in when it is done.
-		if base, err := h.git(ctx, t.root, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil && base != "" {
+		if base == "" {
+			base, _ = h.git(ctx, t.root, "symbolic-ref", "--quiet", "--short", "HEAD")
+		}
+		if base != "" {
 			h.git(ctx, t.root, "config", "branch."+branch+"."+baseKey, base)
 		}
 	}

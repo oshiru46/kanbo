@@ -41,6 +41,10 @@ try {
             $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$oldPid"
             $target = $proc.ExecutablePath
             $cmdline = $proc.CommandLine
+            # The build may come from another checkout of the source than the one Kanbo runs in (a worktree):
+            # if the old build has to be started again, that is done where it was running.
+            $binDir = Split-Path $target -Parent
+            if ((Split-Path $binDir -Leaf) -eq 'bin') { $Root = Split-Path $binDir -Parent }
         }
     }
     if (-not $target) {

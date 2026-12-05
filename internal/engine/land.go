@@ -70,13 +70,22 @@ func merge(ctx context.Context, h host, root, branch string, manual bool) (into,
 	if err != nil {
 		return "", "", "", nil, err
 	}
-	if cur != base {
-		// The target is not checked out, so no files change: only the branch moves.
+	switch at := checkedOutAt(ctx, h, root, base); {
+	case at == "":
+		// The target is not checked out anywhere, so no files change: only the branch moves.
 		if _, err := h.git(ctx, root, "update-ref", "-m", "kanbo: merge "+branch, "refs/heads/"+base, result, from); err != nil {
 			return "", "", "", nil, errors.New("マージ先の " + base + " が、マージの途中で別の変更を受けました。もう一度マージしてください")
 		}
-	} else if stale, err = advanceCheckedOut(ctx, h, root, base, from, result, branch); err != nil {
-		return "", "", "", nil, err
+	case h.sameDir(at, root):
+		if stale, err = advanceCheckedOut(ctx, h, root, base, from, result, branch); err != nil {
+			return "", "", "", nil, err
+		}
+	default:
+		// The target is checked out in another worktree (Kanbo's own home for it, see home.go): git moves
+		// the branch and the files there together, or refuses and changes nothing.
+		if out, err := h.gitAll(ctx, at, "merge", "--ff-only", "--no-verify", result); err != nil {
+			return "", "", "", nil, errors.New("マージ先の " + base + " を開いている作業場所（" + at + "）を更新できませんでした（" + lastLines(out, 1) + "）。そこに未コミットの変更がないか確かめてください")
+		}
 	}
 	to, _ = h.git(ctx, root, "rev-parse", "refs/heads/"+base)
 	if to == from {
@@ -111,8 +120,12 @@ func mergeCommit(ctx context.Context, h host, root, from, branch string) (string
 		return "", errors.New("git merge-tree に失敗しました（" + lines[len(lines)-1] + "）")
 	}
 	tree := strings.TrimSpace(lines[0])
-	// Like the work commits, the merge commit is not signed and runs no hooks.
-	return h.git(ctx, root, "commit-tree", tree, "-p", from, "-p", "refs/heads/"+branch, "-m", "Merge branch '"+branch+"'")
+	// commit-tree does not look at commit.gpgsign by itself: where the user has commits signed, so is this one.
+	args := []string{"commit-tree", tree, "-p", from, "-p", "refs/heads/" + branch, "-m", "Merge branch '" + branch + "'"}
+	if sign, _ := h.git(ctx, root, "config", "--get", "--type=bool", "commit.gpgsign"); sign == "true" {
+		args = append(args, "-S")
+	}
+	return h.git(ctx, root, args...)
 }
 
 // advanceCheckedOut moves the checked-out branch from old to result and brings the files along: those the
@@ -334,11 +347,13 @@ func (e *Engine) afterMerge(ctx context.Context, g branchGroup, into string) str
 	if command == "" {
 		return ""
 	}
-	// The command is about the files in the folder: they changed only if the branch is the one checked out.
-	if cur, _ := h.git(ctx, g.root, "symbolic-ref", "--quiet", "--short", "HEAD"); cur != into {
-		return "。マージ後のコマンドは実行していません（リポジトリは別のブランチを開いています）"
+	// The command is about the files in a folder: the one that has the branch checked out, which is the
+	// repository's own folder or Kanbo's home for the branch.
+	dir := checkedOutAt(ctx, h, g.root, into)
+	if dir == "" {
+		return "。マージ後のコマンドは実行していません（" + into + " を開いているフォルダがありません）"
 	}
-	output, code := h.runCommand(ctx, g.root, command, "KANBO_URL="+e.BaseURL)
+	output, code := h.runCommand(ctx, dir, command, "KANBO_URL="+e.BaseURL)
 	if code != 0 {
 		slog.Warn("command after merge failed", "repo", g.root, "exit", code, "output", output)
 		return "。マージ後のコマンド（" + command + "）は失敗しました（終了コード " + strconv.Itoa(code) + "）：" + lastLines(output, 8)
@@ -497,39 +512,40 @@ func (e *Engine) checkAlreadyFailed(ctx context.Context, taskID string, g branch
 }
 
 // revertMerge adds a commit to the branch the work went into that undoes it. Whenever that cannot be done
-// cleanly (the branch is not open, uncommitted changes, a conflict with later work) nothing is changed.
+// cleanly (the branch is open nowhere, uncommitted changes, a conflict with later work) nothing is changed.
+// It works in the folder that has the branch checked out: the repository's own, or Kanbo's home for it.
 func revertMerge(ctx context.Context, h host, root string, m store.MergedRange) error {
-	cur, _ := h.git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
-	if cur != m.Into {
-		return errors.New("取り消すには、リポジトリで " + m.Into + " を開いている必要があります")
+	dir := checkedOutAt(ctx, h, root, m.Into)
+	if dir == "" {
+		return errors.New("取り消すには、" + m.Into + " をどこかのフォルダで開いている必要があります")
 	}
-	if status, err := h.git(ctx, root, "status", "--porcelain", "--untracked-files=no"); err != nil {
+	if status, err := h.git(ctx, dir, "status", "--porcelain", "--untracked-files=no"); err != nil {
 		return err
 	} else if status != "" {
 		return errors.New("リポジトリに未コミットの変更があるため、取り消せません")
 	}
-	if _, err := h.git(ctx, root, "merge-base", "--is-ancestor", m.To, "HEAD"); err != nil {
+	if _, err := h.git(ctx, dir, "merge-base", "--is-ancestor", m.To, "HEAD"); err != nil {
 		return errors.New("マージした変更が " + m.Into + " の履歴に見つかりません（履歴が書き換えられた可能性があります）")
 	}
-	orig, err := h.git(ctx, root, "rev-parse", "HEAD")
+	orig, err := h.git(ctx, dir, "rev-parse", "HEAD")
 	if err != nil {
 		return err
 	}
-	parents, _ := h.git(ctx, root, "rev-list", "--parents", "-n", "1", m.To)
+	parents, _ := h.git(ctx, dir, "rev-list", "--parents", "-n", "1", m.To)
 	args := []string{"revert", "--no-commit"}
 	if f := strings.Fields(parents); len(f) == 3 && f[1] == m.From {
 		args = append(args, "-m", "1", m.To) // a merge commit: undo what the second parent brought
 	} else {
 		args = append(args, m.From+".."+m.To)
 	}
-	out, err := h.gitAll(ctx, root, args...)
+	out, err := h.gitAll(ctx, dir, args...)
 	if err == nil {
-		out, err = h.gitAll(ctx, root, "commit", "--no-verify", "-q", "-m", "Revert "+m.Branch+"（Kanbo がマージした変更の取り消し）")
+		out, err = h.gitAll(ctx, dir, "commit", "--no-verify", "-q", "-m", "Revert "+m.Branch+"（Kanbo がマージした変更の取り消し）")
 	}
 	if err != nil {
-		conflicts, _ := h.git(ctx, root, "diff", "--name-only", "--diff-filter=U")
-		h.git(ctx, root, "revert", "--abort")
-		h.git(ctx, root, "reset", "--hard", orig) // the tree was clean: this only drops what the revert left
+		conflicts, _ := h.git(ctx, dir, "diff", "--name-only", "--diff-filter=U")
+		h.git(ctx, dir, "revert", "--abort")
+		h.git(ctx, dir, "reset", "--hard", orig) // the tree was clean: this only drops what the revert left
 		switch {
 		case conflicts != "":
 			return errors.New("あとの変更と衝突しました：" + strings.Join(strings.Fields(conflicts), "、"))

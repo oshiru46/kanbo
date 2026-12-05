@@ -74,11 +74,22 @@ type Environment struct {
 	GuideRepos []string `json:"guide_repos"`
 	// AllowWeb lets the agent search the web and read pages while it works on a coding step.
 	AllowWeb bool `json:"allow_web"`
+	// HomeBranches name, per repository, the branch finished work goes into, kept checked out in a worktree
+	// of Kanbo's own instead of in the user's folder. Work on such a repository starts from that branch, is
+	// merged there, and the commands before and after a merge run there: the user's folder, with whatever is
+	// uncommitted in it, is never touched. The user brings the work over with git when they want it.
+	HomeBranches []HomeBranch `json:"home_branches"`
 	// Native runs coding steps the way Claude Code itself is set up for this user: its own tools, skills,
 	// CLAUDE.md, MCP servers and permissions, instead of the fixed, narrow set Kanbo otherwise allows. What
 	// Claude Code gains later then reaches the steps without a change to Kanbo. Off is the confined way.
 	Native    bool  `json:"native"`
 	CreatedAt int64 `json:"created_at"`
+}
+
+// HomeBranch is a repository and the branch of it that Kanbo keeps checked out in a worktree of its own.
+type HomeBranch struct {
+	Repo   string `json:"repo"`
+	Branch string `json:"branch"`
 }
 
 // EnvCheck is one thing looked at when an environment is tested: what was checked, how it went ("ok",
@@ -111,13 +122,13 @@ type Rule struct {
 	Enabled bool   `json:"enabled"`
 }
 
-const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at,auto_run,allow_shell,push_repos,manual_merge,auto_ops,after_merge,host_work,herdr,step_minutes,guide_repos,allow_web,before_merge,release_push_repos,native`
+const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at,auto_run,allow_shell,push_repos,manual_merge,auto_ops,after_merge,host_work,herdr,step_minutes,guide_repos,allow_web,before_merge,release_push_repos,native,home_branches`
 
 func scanEnv(row interface{ Scan(...any) error }) (Environment, error) {
 	var e Environment
-	var dirs, push, after, guide, before, release string
+	var dirs, push, after, guide, before, release, homes string
 	err := row.Scan(&e.ID, &e.Name, &e.Kind, &e.Target, &e.Agent, &dirs, &e.MaxParallel, &e.Enabled, &e.Default, &e.Auto, &e.CreatedAt,
-		&e.AutoRun, &e.AllowShell, &push, &e.ManualMerge, &e.AutoOps, &after, &e.HostWork, &e.Herdr, &e.StepMinutes, &guide, &e.AllowWeb, &before, &release, &e.Native)
+		&e.AutoRun, &e.AllowShell, &push, &e.ManualMerge, &e.AutoOps, &after, &e.HostWork, &e.Herdr, &e.StepMinutes, &guide, &e.AllowWeb, &before, &release, &e.Native, &homes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, ErrNotFound
 	}
@@ -128,6 +139,10 @@ func scanEnv(row interface{ Scan(...any) error }) (Environment, error) {
 	e.ReleasePushRepos = []string{}
 	if err == nil && release != "" {
 		json.Unmarshal([]byte(release), &e.ReleasePushRepos)
+	}
+	e.HomeBranches = []HomeBranch{}
+	if err == nil && homes != "" {
+		json.Unmarshal([]byte(homes), &e.HomeBranches)
 	}
 	e.BeforeMerge = []MergeCommand{}
 	if err == nil && before != "" {
@@ -235,6 +250,18 @@ func (s *Store) SaveEnvironment(ctx context.Context, e Environment) (Environment
 	if e.BeforeMerge, cerr = clean(e.BeforeMerge, "before"); cerr != nil {
 		return e, cerr
 	}
+	homes := []HomeBranch{}
+	for _, b := range e.HomeBranches {
+		b.Repo, b.Branch = strings.TrimSpace(b.Repo), strings.TrimSpace(b.Branch)
+		if b.Repo == "" && b.Branch == "" {
+			continue
+		}
+		if b.Repo == "" || b.Branch == "" || strings.HasPrefix(b.Branch, "-") || strings.ContainsAny(b.Branch, " \t~^:?*[\\") || strings.Contains(b.Branch, "..") {
+			return e, fmt.Errorf("%w: a home branch needs a repository and the name of a branch", ErrBadInput)
+		}
+		homes = append(homes, b)
+	}
+	e.HomeBranches = homes
 	switch {
 	case e.Name == "":
 		return e, fmt.Errorf("%w: name is required", ErrBadInput)
@@ -256,17 +283,18 @@ func (s *Store) SaveEnvironment(ctx context.Context, e Environment) (Environment
 	before, _ := json.Marshal(e.BeforeMerge)
 	guide, _ := json.Marshal(e.GuideRepos)
 	release, _ := json.Marshal(e.ReleasePushRepos)
+	homeJSON, _ := json.Marshal(e.HomeBranches)
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if e.ID == "" {
 			e.ID, e.CreatedAt = newID("env"), nowMS()
-			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				e.ID, e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.Auto, e.CreatedAt,
-				e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb, string(before), string(release), e.Native); err != nil {
+				e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb, string(before), string(release), e.Native, string(homeJSON)); err != nil {
 				return err
 			}
 		} else {
-			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=?, auto_run=?, allow_shell=?, push_repos=?, manual_merge=?, auto_ops=?, after_merge=?, host_work=?, herdr=?, step_minutes=?, guide_repos=?, allow_web=?, before_merge=?, release_push_repos=?, native=? WHERE id=?`,
-				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb, string(before), string(release), e.Native, e.ID)
+			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=?, auto_run=?, allow_shell=?, push_repos=?, manual_merge=?, auto_ops=?, after_merge=?, host_work=?, herdr=?, step_minutes=?, guide_repos=?, allow_web=?, before_merge=?, release_push_repos=?, native=?, home_branches=? WHERE id=?`,
+				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb, string(before), string(release), e.Native, string(homeJSON), e.ID)
 			if err != nil {
 				return err
 			}
