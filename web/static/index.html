@@ -937,7 +937,7 @@ const DEFAULT_KIND = { id: 'other', label: 'その他', tabs: ['overview', 'boar
 const kindOf = p => (projectData.kinds || []).find(k => k.id === p.kind) || DEFAULT_KIND;
 const actOf = id => projAct[id] || { counts: {}, tasks: [] };
 const taskLine = t => `<div class="li">${pill(TASK_STATE[t.state] || [t.state, ''])}<span style="flex:1;min-width:0;overflow-wrap:anywhere">${esc(t.title)}</span><button data-open-task="${esc(t.id)}">開く</button></div>`;
-const needsLine = t => `<div style="margin-bottom:10px">${taskLine(t)}${inlineBlockOf(t.id)}</div>`;
+const needsLine = t => `<div style="margin-bottom:10px">${taskLine(t)}${inlineBlockOf(t.id)}${openBranchOf(t.id) ? branchNotice(openBranchOf(t.id)) : ''}</div>`;
 const panelCard = (title, body, n) => `<div class="panel"><h3>${title}${n == null ? '' : ` <span class="pill">${n}</span>`}</h3>${body || '<small>なし</small>'}</div>`;
 const taskPanel = (title, list) => panelCard(title, list.slice(0, 8).map(taskLine).join('') + (list.length > 8 ? `<small>ほか${list.length - 8}件</small>` : ''), list.length);
 const stepsOf = a => a.tasks.flatMap(t => t.steps.map(s => ({ ...s, task: t })));
@@ -949,7 +949,7 @@ const PANELS = {
   devActive: (p, a) => taskPanel('進行中の実装', a.tasks.filter(t => t.state === 'running' || t.state === 'triaged')),
   waiting: (p, a) => taskPanel('相手の返事待ち・回答待ち', a.tasks.filter(t => t.state === 'waiting_human')),
   drafts: (p, a) => taskPanel('確認待ちの下書き', a.tasks.filter(t => t.state === 'awaiting_approval')),
-  branches: (p, a) => { const l = stepsOf(a).filter(s => s.branch && !s.landed); return panelCard('マージ前のブランチ', l.slice(0, 8).map(s => `<div class="li"><code>${esc(s.branch)}</code><span style="flex:1;min-width:0">${esc(s.task.title)}</span><button data-open-task="${esc(s.task.id)}">開く</button></div>`).join(''), l.length); },
+  branches: (p, a) => { const l = stepsOf(a).filter(s => s.branch && !s.landed); return panelCard('マージ前のブランチ', l.slice(0, 8).map(s => `<div class="li"><code>${esc(s.branch)}</code><span style="flex:1;min-width:0">${esc(s.task.title)}</span>${mergeButton(s.task.id, 'ブランチをマージする', 'primary')}<button data-open-task="${esc(s.task.id)}">開く</button></div>`).join(''), l.length); },
   failed: (p, a) => { const l = stepsOf(a).filter(s => s.state === 'failed'); return panelCard('失敗したステップ', l.slice(0, 8).map(s => `<div class="li">${pill(STEP_STATE.failed)}<span style="flex:1;min-width:0">${esc(s.title)}<br><small>${esc(s.task.title)}</small></span><button data-open-task="${esc(s.task.id)}">開く</button></div>`).join(''), l.length); },
   candidates: p => { const l = p.candidates.filter(c => c.state === 'open'); return panelCard('候補', l.slice(0, 6).map(c => `<div class="li"><span style="flex:1;min-width:0">${esc(c.title)}</span></div>`).join('') + (kindOf(p).tabs.includes('candidates') ? '<div><button data-ptab="candidates">候補のタブへ</button></div>' : ''), l.length); },
   env: p => panelCard('実行環境', `<div>${esc((projectData.environments.find(e => e.id === p.environment_id) || {}).name || 'ルールと既定に任せる')}</div>${p.repo ? `<small>リポジトリ：<code>${esc(p.repo)}</code></small>` : ''}<div><button data-goto-set="envs">実行環境の設定へ</button></div>`),
@@ -957,7 +957,7 @@ const PANELS = {
 };
 const memoryPanel = () => panelCard('覚えていること', '<small>秘書が覚えていることは、プロジェクトをまたいで共通です。</small><div><button data-goto-set="memory">開く（設定）</button></div>');
 function projectBoard(a) {
-  const col = (title, list) => `<div><h2>${title}（${list.length}）</h2>${list.map(t => `<div class="item"><div class="row">${pill(TASK_STATE[t.state] || [t.state, ''])}<div class="spacer"></div><small>${time(t.updated_at)}</small></div><div>${esc(t.title)}</div><div class="row" style="margin-top:6px"><button data-open-task="${esc(t.id)}">タスクを開く</button></div></div>`).join('') || '<div class="empty">なし</div>'}</div>`;
+  const col = (title, list) => `<div><h2>${title}（${list.length}）</h2>${list.map(t => `<div class="item"><div class="row">${pill(TASK_STATE[t.state] || [t.state, ''])}<div class="spacer"></div><small>${time(t.updated_at)}</small></div><div>${esc(t.title)}</div><div class="row" style="margin-top:6px"><button data-open-task="${esc(t.id)}">タスクを開く</button></div>${openBranchOf(t.id) ? branchNotice(openBranchOf(t.id)) : ''}</div>`).join('') || '<div class="empty">なし</div>'}</div>`;
   return `<div class="board">${col('あなたの番', a.tasks.filter(t => NEEDS_ME.includes(t.state)))}${col('進行中', a.tasks.filter(t => t.state === 'running' || t.state === 'triaged'))}${col('完了', a.tasks.filter(t => t.state === 'done'))}</div>`;
 }
 function projectProcessing(a) {
@@ -966,7 +966,7 @@ function projectProcessing(a) {
   return `<div class="row" style="margin:12px 0">${['running', 'queued', 'approval', 'failed', 'done'].map(k => `<span>${pill(STEP_STATE[k])} <b>${c[k] || 0}</b></span>`).join('')}<small>このプロジェクトの候補から始まったタスクの、いまのラウンドのステップです。</small></div>
     ${a.tasks.map(t => { const liveSteps = t.steps.filter(live), rest = t.steps.filter(s => !live(s)); return `
       <div class="item"><div class="row">${pill(TASK_STATE[t.state] || [t.state, ''])}<b style="flex:1;min-width:0">${esc(t.title)}</b><button data-open-task="${esc(t.id)}">タスクを開く</button></div>
-        ${liveSteps.map(stepLine).join('')}${rest.length ? `<details><summary><small>ほかのステップ（${rest.length}件）</small></summary>${rest.map(stepLine).join('')}</details>` : ''}${t.steps.length ? '' : '<small>ステップはまだありません。</small>'}</div>`; }).join('') || '<div class="empty">AIの処理はまだありません。</div>'}`;
+        ${openBranchOf(t.id) ? branchNotice(openBranchOf(t.id)) : ''}${liveSteps.map(stepLine).join('')}${rest.length ? `<details><summary><small>ほかのステップ（${rest.length}件）</small></summary>${rest.map(stepLine).join('')}</details>` : ''}${t.steps.length ? '' : '<small>ステップはまだありません。</small>'}</div>`; }).join('') || '<div class="empty">AIの処理はまだありません。</div>'}`;
 }
 function projectSettings(p) {
   return `<div class="envcard" style="max-width:760px;margin-top:12px">
