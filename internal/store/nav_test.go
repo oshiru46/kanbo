@@ -123,4 +123,26 @@ func TestProjectActivity(t *testing.T) {
 	if b, err := st.ProjectActivity(ctx, other.ID); err != nil || len(b.Tasks) != 0 {
 		t.Errorf("another project sees it: %+v %v", b, err)
 	}
+
+	// The step graph of one project: its tasks only, and the limit counts those, not the newer tasks of others.
+	ev2, _, _ := st.AddEvent(ctx, "", "手動", "自分", "別の用事", "")
+	newer, _, err := st.CreateTaskFromEvent(ctx, ev2.ID, "別の用事", false, "依頼")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.StartTask(ctx, newer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.BeginRound(ctx, newer.ID, []string{ev2.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := st.ListGraph(ctx, false, "", 100); err != nil || len(g) != 2 {
+		t.Fatalf("graph of all: %+v %v", g, err)
+	}
+	if g, err := st.ListGraph(ctx, false, p.ID, 1); err != nil || len(g) != 1 || g[0].ID != task.ID || len(g[0].Steps) == 0 {
+		t.Fatalf("graph of the project: %+v %v", g, err)
+	}
+	if g, err := st.ListGraph(ctx, true, other.ID, 100); err != nil || len(g) != 0 {
+		t.Errorf("graph of another project: %+v %v", g, err)
+	}
 }

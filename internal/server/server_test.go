@@ -309,6 +309,10 @@ func TestGraphEndpoint(t *testing.T) {
 		steps[2].Resource != "repo" || len(steps[2].Depends) != 1 || steps[2].Depends[0].Need != store.NeedFinished || steps[3].Kind != store.StepFinal {
 		t.Fatalf("steps: %+v", steps)
 	}
+	// The task belongs to no project: the graph of a project leaves it out.
+	if get("/api/graph?project=proj_none&all=1"); len(got.Tasks) != 0 {
+		t.Fatalf("graph of a project: %+v", got.Tasks)
+	}
 }
 
 type fakeNotifier struct{ sent []string }
