@@ -1,160 +1,153 @@
 package server
 
 import (
+	"bytes"
+	"encoding/base64"
 	"fmt"
-	"io/fs"
 	"net/http"
-	"os"
-	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
 	"kanbo/internal/store"
 )
 
-// Artifacts are HTML files in a project's repository, shown in the UI inside a sandboxed iframe.
-const maxArtifacts = 200
+// Artifacts are HTML pages an agent registered for the human to look at (see store/artifacts.go). They come
+// in through POST /api/artifacts, which `kanbo artifact add` calls, and are shown in the UI inside a
+// sandboxed iframe.
 
-var artifactTypes = map[string]string{
-	".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8",
-	".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
-	".json": "application/json; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
-	".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon", ".woff2": "font/woff2",
-	".woff": "font/woff", ".txt": "text/plain; charset=utf-8", ".csv": "text/csv; charset=utf-8",
-}
-
-var skipDirs = map[string]bool{"node_modules": true, ".git": true, "vendor": true, ".kanbo-scratch": true, "dist": true, "target": true}
+// maxArtifactBody is how large a registration may be: the files arrive base64-encoded, and the page as a
+// JSON string, which escaping makes longer.
+const maxArtifactBody = 1<<20 + 2*store.MaxArtifactTotal
 
 func (s *Server) artifactRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/artifacts", s.saveArtifact)
+	mux.HandleFunc("GET /api/artifacts/{id}", s.getArtifact)
+	mux.HandleFunc("DELETE /api/artifacts/{id}", s.deleteArtifact)
 	mux.HandleFunc("GET /api/projects/{id}/artifacts", s.listArtifacts)
 	mux.HandleFunc("GET /artifacts/{id}/{path...}", s.serveArtifact)
 }
 
-// artifactRoot is the project's repository folder, when Kanbo can read it directly (a local environment).
-func (s *Server) artifactRoot(r *http.Request) (string, error) {
-	p, err := s.Store.GetProject(r.Context(), r.PathValue("id"))
-	if err != nil {
-		return "", err
+// saveArtifact registers a page in a project, or replaces the one of the same title there.
+func (s *Server) saveArtifact(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		// Project is the project's name or id.
+		Project string `json:"project"`
+		Title   string `json:"title"`
+		HTML    string `json:"html"`
+		TaskID  string `json:"task_id"`
+		// Files go with the page (css, js, pictures): a relative path each, and the content in base64.
+		Files []struct {
+			Path string `json:"path"`
+			Data string `json:"data"`
+		} `json:"files"`
 	}
-	if p.Repo == "" {
-		return "", fmt.Errorf("%w: このプロジェクトにはリポジトリがありません", store.ErrBadInput)
+	if !readJSON(w, r, &in) {
+		return
 	}
-	if p.EnvID != "" {
-		env, err := s.Store.GetEnvironment(r.Context(), p.EnvID)
+	if len(in.Files) > store.MaxArtifactFiles {
+		writeErr(w, fmt.Errorf("%w: 付随ファイルは%d個までです", store.ErrBadInput, store.MaxArtifactFiles))
+		return
+	}
+	files := []store.ArtifactFile{}
+	for _, f := range in.Files {
+		// Checked before decoding, so that what is wrong with a path is said first.
+		if err := store.CheckArtifactPath(f.Path); err != nil {
+			writeErr(w, err)
+			return
+		}
+		data, err := base64.StdEncoding.DecodeString(f.Data)
 		if err != nil {
-			return "", err
+			writeErr(w, fmt.Errorf("%w: 付随ファイル %s の data は base64 で渡してください", store.ErrBadInput, f.Path))
+			return
 		}
-		if env.Kind != store.EnvLocal {
-			return "", fmt.Errorf("%w: ローカル環境のリポジトリだけ表示できます", store.ErrBadInput)
-		}
+		files = append(files, store.ArtifactFile{Path: f.Path, Data: data})
 	}
-	root, err := filepath.EvalSymlinks(p.Repo)
+	a, created, err := s.Store.SaveArtifact(r.Context(), in.Project, in.Title, in.TaskID, []byte(in.HTML), files)
 	if err != nil {
-		return "", fmt.Errorf("%w: リポジトリのフォルダを開けません", store.ErrBadInput)
+		writeErr(w, err)
+		return
 	}
-	return root, nil
+	s.Hub.Notify()
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, map[string]any{"artifact": a, "created": created, "url": "http://" + r.Host + artifactPath(a.ID)})
 }
 
-// resolveArtifact maps a slash-separated relative path to a file inside root. Absolute paths, "..", and
-// symlinks that lead outside root are refused; only the allowed extensions are served.
-func resolveArtifact(root, rel string) (string, error) {
-	bad := fmt.Errorf("%w: path", store.ErrNotFound)
-	if rel == "" || strings.ContainsAny(rel, "\\\x00:") || strings.HasPrefix(rel, "/") {
-		return "", bad
-	}
-	for _, seg := range strings.Split(rel, "/") {
-		if seg == ".." || seg == "" || skipDirs[seg] {
-			return "", bad
-		}
-	}
-	if _, ok := artifactTypes[strings.ToLower(filepath.Ext(rel))]; !ok {
-		return "", bad
-	}
-	full, err := filepath.EvalSymlinks(filepath.Join(root, filepath.FromSlash(rel)))
+// artifactPath is where an artifact's page is served.
+func artifactPath(id string) string { return "/artifacts/" + id + "/" + store.ArtifactIndex }
+
+func (s *Server) getArtifact(w http.ResponseWriter, r *http.Request) {
+	a, err := s.Store.GetArtifact(r.Context(), r.PathValue("id"))
 	if err != nil {
-		return "", bad
+		writeErr(w, err)
+		return
 	}
-	if r, err := filepath.Rel(root, full); err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) || filepath.IsAbs(r) {
-		return "", bad
-	}
-	return full, nil
+	writeJSON(w, http.StatusOK, map[string]any{"artifact": a})
 }
 
-type artifactItem struct {
-	Path     string    `json:"path"`
-	Modified time.Time `json:"modified"`
-	Size     int64     `json:"size"`
+func (s *Server) deleteArtifact(w http.ResponseWriter, r *http.Request) {
+	if err := s.Store.DeleteArtifact(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.Hub.Notify()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// listArtifacts lists a project's artifacts, the most recently registered first. The project is named by
+// its id or, for the command line, its name.
 func (s *Server) listArtifacts(w http.ResponseWriter, r *http.Request) {
-	root, err := s.artifactRoot(r)
+	projects, err := s.Store.ListProjects(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	items := []artifactItem{}
-	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
+	id, found := r.PathValue("id"), false
+	for _, p := range projects {
+		if p.ID == id {
+			found = true
 		}
-		if d.IsDir() {
-			if path != root && skipDirs[d.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		ext := strings.ToLower(filepath.Ext(d.Name()))
-		if (ext != ".html" && ext != ".htm") || !d.Type().IsRegular() {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return nil
-		}
-		items = append(items, artifactItem{filepath.ToSlash(rel), info.ModTime(), info.Size()})
-		return nil
-	})
-	sort.Slice(items, func(i, j int) bool { return items[i].Modified.After(items[j].Modified) })
-	truncated := len(items) > maxArtifacts
-	if truncated {
-		items = items[:maxArtifacts]
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"artifacts": items, "truncated": truncated})
+	for _, p := range projects {
+		if !found && strings.EqualFold(p.Name, id) {
+			id, found = p.ID, true
+		}
+	}
+	if !found {
+		writeErr(w, store.ErrNotFound)
+		return
+	}
+	as, err := s.Store.ListArtifacts(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"artifacts": as})
 }
 
+// serveArtifact serves an artifact's page, or one of the files that go with it.
 func (s *Server) serveArtifact(w http.ResponseWriter, r *http.Request) {
-	root, err := s.artifactRoot(r)
-	if err != nil {
-		writeErr(w, err)
-		return
+	name := r.PathValue("path")
+	if name == "" {
+		name = store.ArtifactIndex
 	}
-	full, err := resolveArtifact(root, r.PathValue("path"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	f, err := os.Open(full)
-	if err != nil {
+	mime, ok := store.ArtifactType(name)
+	if !ok {
 		writeErr(w, store.ErrNotFound)
 		return
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || info.IsDir() {
-		writeErr(w, store.ErrNotFound)
+	data, updated, err := s.Store.ArtifactContent(r.Context(), r.PathValue("id"), name)
+	if err != nil {
+		writeErr(w, err)
 		return
 	}
 	h := w.Header()
-	h.Set("Content-Type", artifactTypes[strings.ToLower(filepath.Ext(full))])
-	// Opaque origin: scripts in the file cannot reach Kanbo's API as Kanbo, whether framed or opened alone.
+	h.Set("Content-Type", mime)
+	// Opaque origin: scripts in the page cannot reach Kanbo's API as Kanbo, whether framed or opened alone.
 	h.Set("Content-Security-Policy", "sandbox allow-scripts allow-popups; default-src 'self' 'unsafe-inline' data: blob:")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, "", info.ModTime(), f)
+	http.ServeContent(w, r, "", time.UnixMilli(updated), bytes.NewReader(data))
 }
-

@@ -139,6 +139,9 @@ func (s *Server) guard(next http.Handler) http.Handler {
 				// Room for the pictures, which arrive base64-encoded.
 				limit += store.MaxImages * store.MaxImageBytes * 4 / 3
 			}
+			if r.URL.Path == "/api/artifacts" {
+				limit = maxArtifactBody
+			}
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		next.ServeHTTP(w, r)

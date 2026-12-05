@@ -193,7 +193,7 @@ func (s *Store) SaveProject(ctx context.Context, p Project) (Project, error) {
 	return p, err
 }
 
-// DeleteProject removes a project and its candidates. Tasks started from them stay.
+// DeleteProject removes a project, its candidates and its artifacts. Tasks started from them stay.
 func (s *Store) DeleteProject(ctx context.Context, id string) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `DELETE FROM projects WHERE id=?`, id)
@@ -204,6 +204,12 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 			return ErrNotFound
 		}
 		if _, err = tx.ExecContext(ctx, `DELETE FROM project_chat WHERE project_id=?`, id); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `DELETE FROM artifact_files WHERE artifact_id IN (SELECT id FROM artifacts WHERE project_id=?)`, id); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `DELETE FROM artifacts WHERE project_id=?`, id); err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `DELETE FROM nav_order WHERE item=?`, NavProject+id); err != nil {

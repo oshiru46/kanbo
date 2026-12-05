@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
@@ -218,4 +219,29 @@ func cleanOptions(options []string) []string {
 		}
 	}
 	return out
+}
+
+// artifactsIn tells the agent how to hand an HTML page to Kanbo for the human to look at: this very
+// executable, with where Kanbo is, the project the repository belongs to and the task already filled in.
+// It is nil where that cannot work: the command runs where Kanbo runs, and reaches it on this machine only.
+func (e *Engine) artifactsIn(ctx context.Context, t runTarget, taskID string) any {
+	if !t.env.AllowShell || !t.h.local() || e.BaseURL == "" {
+		return nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	projects, err := e.Store.ListProjects(ctx)
+	if err != nil {
+		slog.Warn("projects", "err", err)
+		return nil
+	}
+	for _, p := range projects {
+		if p.Repo != "" && store.Under(t.root, p.Repo) {
+			return map[string]any{"program": exe, "project": p.Name,
+				"arguments": []string{"artifact", "add", "-url", e.BaseURL, "-project", p.ID, "-task", taskID}}
+		}
+	}
+	return nil
 }
