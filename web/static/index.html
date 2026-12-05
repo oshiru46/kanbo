@@ -10,8 +10,9 @@
 *{box-sizing:border-box}
 body{margin:0;font:14px/1.65 system-ui,sans-serif;background:var(--bg);color:var(--text);height:100vh;display:flex;flex-direction:row}
 #main{flex:1;min-width:0;display:flex;flex-direction:column;height:100vh}
-header{display:flex;align-items:center;gap:12px;padding:10px 18px;border-bottom:1px solid var(--line)}
-.brand{font-size:18px;font-weight:750}.brand span{color:var(--accent)}
+header{display:flex;align-items:center;gap:12px;padding:6px 18px;border-bottom:1px solid var(--line)}
+#where{margin:0;font-size:18px;font-weight:750;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.brand{font-size:18px;font-weight:750;flex:none;white-space:nowrap}.brand span{color:var(--accent)}
 .muted,small{color:var(--muted)}.spacer{flex:1}
 .shell{flex:1;min-height:0;display:grid;grid-template-columns:320px 320px minmax(0,1fr)}
 .pane{min-height:0;overflow:auto;border-right:1px solid var(--line);padding:14px}
@@ -121,10 +122,11 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
 <nav id="rail" aria-label="プロジェクトと全体の項目"></nav>
 <div id="main">
 <header>
-  <div class="brand"><span>✳</span> Kanbo <small id="ver" title="動いている Kanbo の版"></small></div>
+  <h1 id="where"></h1>
   <div class="spacer"></div>
   <span id="err"></span>
   <span class="pill" id="conn">接続中…</span>
+  <div class="brand"><span>✳</span> Kanbo <small id="ver" title="動いている Kanbo の版"></small></div>
 </header>
 <div id="setTabs" class="tabs" hidden><button data-settab="agent">エージェント</button><button data-settab="envs">実行環境</button><button data-settab="memory">覚えていること</button></div>
 <section id="settings" class="settings" hidden>
@@ -622,6 +624,10 @@ async function loadStepLog() {
 
 // The views share the page: the task panes, the step graph, a project, or the settings.
 let view = hashView.view, curProject = hashView.project || '', setTab = hashView.tab || 'agent', taskFilter = 'all';
+function setWhere() {
+  const p = (projectData.projects || []).find(p => p.id === curProject);
+  $('#where').textContent = view === 'project' ? (p ? p.name : curProject === 'new' ? '新しいプロジェクト' : 'プロジェクト') : view === 'graph' ? '処理状況' : view === 'settings' ? '設定' : 'タスク';
+}
 function showView(next, arg) {
   view = next;
   if (next === 'project' && arg !== undefined) curProject = arg;
@@ -637,6 +643,7 @@ function showView(next, arg) {
   $('#memory').hidden = !(view === 'settings' && setTab === 'memory');
   for (const b of $('#setTabs').children) b.classList.toggle('on', b.dataset.settab === setTab);
   history.replaceState(null, '', view === 'tasks' ? '#' + encodeURIComponent(selected || '') : view === 'graph' ? '#graph' : view === 'settings' ? '#settings/' + setTab : '#project/' + encodeURIComponent(curProject));
+  setWhere();
   renderRail();
   if (view === 'tasks') renderLists();
   if (view === 'project' && curProject !== 'new') loadChat(curProject).catch(showError);
@@ -922,6 +929,7 @@ function projectCandidates(p) {
     ${rest.length ? `<details><summary>済み・見送り（${rest.length}件）</summary>${rest.map((c, i) => candidateCard(c, i, rest.length)).join('')}</details>` : ''}`;
 }
 function renderProjects() {
+  setWhere();
   $('#projectForm').hidden = curProject !== 'new';
   $('#projectKind').innerHTML = (projectData.kinds || []).map(k => `<option value="${esc(k.id)}">${esc(k.label)}：${esc(k.description)}</option>`).join('');
   const p = projectData.projects.find(p => p.id === curProject);
@@ -933,8 +941,7 @@ function renderProjects() {
     : tab === 'board' ? projectBoard(a) : tab === 'processing' ? projectProcessing(a) : tab === 'candidates' ? projectCandidates(p) : tab === 'artifacts' ? projectArtifacts(p) : projectSettings(p);
   $('#projectList').innerHTML = `
     <div class="pscreen" data-project="${esc(p.id)}">
-      <div class="phead"><h1>${esc(p.name)}</h1><span class="pill">進め方：${esc(kind.label)}</span>${p.repo ? `<span class="pill">${esc(p.repo)}</span>` : ''}</div>
-      ${p.description ? `<small class="body">${esc(p.description)}</small>` : ''}
+      <div class="phead"><span class="pill">進め方：${esc(kind.label)}</span>${p.repo ? `<span class="pill">${esc(p.repo)}</span>` : ''}</div>
       <div class="tabs" style="padding-left:0;padding-right:0;margin-top:8px">${tabs.map(t => `<button data-ptab="${t}" class="${t === tab ? 'on' : ''}">${PTAB[t]}${t === 'candidates' ? `（${p.candidates.filter(c => c.state === 'open').length}）` : t === 'processing' && a.counts && (a.counts.running || a.counts.queued) ? `（${(a.counts.running || 0) + (a.counts.queued || 0)}）` : ''}</button>`).join('')}</div>
       ${body}
       <div class="dock"><div>${instructBlock(p)}</div><div>${chatBlock(p)}</div></div>
