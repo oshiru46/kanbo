@@ -250,21 +250,20 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 	}
 	var first error
 	for _, g := range groups {
-		if !manual {
-			if env, err := e.Store.GetEnvironment(ctx, g.envID); err == nil && env.ManualMerge {
-				if err := e.Store.SetLanding(ctx, taskID, g.ids, "", "実行環境「"+env.Name+"」は、自動ではマージしない設定です", ""); err != nil {
-					return err
-				}
-				continue
-			}
-		}
 		into, err := "", error(errGone)
 		var from, to string
 		var stale []string
+		checked := false
 		if g.root != "" && hasBranch(ctx, g.h, g.root, g.branch) && !inUse(ctx, g.h, g.root, g.branch) {
-			// The human taking in work that already failed its check is overriding it; every other time it is checked.
-			if !(manual && e.checkAlreadyFailed(ctx, taskID, g)) {
-				if why := e.beforeMerge(ctx, g); why != "" {
+			// The checks run as soon as the work is finished, before anyone presses the merge button: a
+			// recorded pass for this very commit is trusted, so the button merges at once. The human taking in
+			// work that already failed its check is overriding it.
+			head, _ := g.h.git(ctx, g.root, "rev-parse", "refs/heads/"+g.branch)
+			if done, _ := e.Store.CheckedHead(ctx, g.ids); done != "" && done == head {
+				checked = true
+			} else if !(manual && e.checkAlreadyFailed(ctx, taskID, g)) {
+				why, ran := e.beforeMerge(ctx, g)
+				if why != "" {
 					if first == nil {
 						first = errors.New(why)
 					}
@@ -273,6 +272,22 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 					}
 					continue
 				}
+				if err := e.Store.SetChecked(ctx, g.ids, head); err != nil {
+					return err
+				}
+				checked = ran
+			}
+		}
+		if !manual {
+			if env, err := e.Store.GetEnvironment(ctx, g.envID); err == nil && env.ManualMerge {
+				note := "実行環境「" + env.Name + "」は、自動ではマージしない設定です"
+				if checked {
+					note += "（マージ前の検査は済んでいます。マージボタンですぐ取り込めます）"
+				}
+				if err := e.Store.SetLanding(ctx, taskID, g.ids, "", note, ""); err != nil {
+					return err
+				}
+				continue
 			}
 		}
 		if g.root != "" {
@@ -424,11 +439,12 @@ const openBranchHint = "。変更はブランチに残っています。タス�
 const checkFailed = "マージ前の検査に失敗したため、マージしていません"
 
 // beforeMerge runs the environment's checks for this repository on a checkout of the work branch, before
-// it is taken in. It returns "" when the work may go in (no check, or all passed), else why not.
-func (e *Engine) beforeMerge(ctx context.Context, g branchGroup) string {
+// it is taken in. landTask calls it as soon as the work is finished, not when the merge button is pressed.
+// It returns "" when the work may go in (no check, or all passed), else why not; ran says there was a check.
+func (e *Engine) beforeMerge(ctx context.Context, g branchGroup) (string, bool) {
 	env, err := e.Store.GetEnvironment(ctx, g.envID)
 	if err != nil || e.WorkRoot == "" {
-		return ""
+		return "", false
 	}
 	h := g.h
 	var commands []string
@@ -438,15 +454,15 @@ func (e *Engine) beforeMerge(ctx context.Context, g branchGroup) string {
 		}
 	}
 	if len(commands) == 0 {
-		return ""
+		return "", false
 	}
 	wt, err := h.workDir(ctx, e.WorkRoot, "check_"+strconv.FormatInt(time.Now().UnixNano(), 36))
 	if err != nil {
-		return checkFailed + "（検査用のフォルダを用意できませんでした：" + err.Error() + "）"
+		return checkFailed + "（検査用のフォルダを用意できませんでした：" + err.Error() + "）", true
 	}
 	h.removeAll(ctx, wt)
 	if _, err := h.git(ctx, g.root, "worktree", "add", "--detach", wt, g.branch); err != nil {
-		return checkFailed + "（検査用のフォルダを用意できませんでした：" + err.Error() + "）"
+		return checkFailed + "（検査用のフォルダを用意できませんでした：" + err.Error() + "）", true
 	}
 	defer func() {
 		h.git(ctx, g.root, "worktree", "remove", "--force", wt)
@@ -457,10 +473,10 @@ func (e *Engine) beforeMerge(ctx context.Context, g branchGroup) string {
 		output, code := h.runCommand(ctx, wt, command, "KANBO_URL="+e.BaseURL)
 		if code != 0 {
 			slog.Warn("check before merge failed", "repo", g.root, "branch", g.branch, "exit", code, "output", output)
-			return checkFailed + "。コマンド（" + command + "）が失敗しました（終了コード " + strconv.Itoa(code) + "）：" + lastLines(output, 8)
+			return checkFailed + "。コマンド（" + command + "）が失敗しました（終了コード " + strconv.Itoa(code) + "）：" + lastLines(output, 8), true
 		}
 	}
-	return ""
+	return "", true
 }
 
 // checkAlreadyFailed reports whether the group's work was held back by its check, so that the human's

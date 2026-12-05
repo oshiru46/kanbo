@@ -358,7 +358,7 @@ const OP_STATE = { pending: '承認待ち', allowed: '実行待ち', refused: '�
 
 // Offered where work was not taken in because of a conflict: an agent settles it, then the work is taken in.
 const merging = new Map(); // task id -> start time of a merge in progress
-const mergeLabel = (id, label) => { const t = merging.get(id); return t ? `マージ中… ${Math.floor((Date.now() - t) / 1000)}秒（検査・マージ・マージ後のコマンドを実行しています。しばらくお待ちください）` : label; };
+const mergeLabel = (id, label) => { const t = merging.get(id); return t ? `マージ中… ${Math.floor((Date.now() - t) / 1000)}秒（マージとマージ後のコマンドを実行しています。しばらくお待ちください）` : label; };
 const mergeButton = (id, label, cls) => `<button ${cls ? `class="${cls}" ` : ''}data-branch-merge="${esc(id)}" data-label="${esc(label)}" ${merging.has(id) ? 'disabled' : ''}>${esc(mergeLabel(id, label))}</button>`;
 setInterval(() => { for (const b of document.querySelectorAll('[data-branch-merge]')) if (merging.has(b.dataset.branchMerge)) b.textContent = mergeLabel(b.dataset.branchMerge, b.dataset.label); }, 1000);
 const resolveButton =(taskID, note) => /衝突しました/.test(note || '') ? `<button data-branch-resolve="${esc(taskID)}" title="マージ先の変更を作業用ブランチに合流させ、担当のエージェントが衝突を解消します。済んだらマージします">衝突を解消してマージする</button>` : '';

@@ -160,3 +160,31 @@ func (s *Store) RestartTask(ctx context.Context, id, why string) error {
 		return logActivity(ctx, tx, "task_requeued", id, why, nowMS())
 	})
 }
+
+// SetChecked records the commit of the work branch that passed the checks before merging, so that taking the
+// work in does not have to run them again.
+func (s *Store) SetChecked(ctx context.Context, stepIDs []string, head string) error {
+	if len(stepIDs) == 0 {
+		return nil
+	}
+	args := []any{head}
+	for _, id := range stepIDs {
+		args = append(args, id)
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE steps SET checked_head=? WHERE id IN (?`+strings.Repeat(",?", len(stepIDs)-1)+`)`, args...)
+	return err
+}
+
+// CheckedHead returns the commit recorded by SetChecked for the steps ("" when none).
+func (s *Store) CheckedHead(ctx context.Context, stepIDs []string) (string, error) {
+	if len(stepIDs) == 0 {
+		return "", nil
+	}
+	args := []any{}
+	for _, id := range stepIDs {
+		args = append(args, id)
+	}
+	var head string
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(checked_head),'') FROM steps WHERE id IN (?`+strings.Repeat(",?", len(stepIDs)-1)+`)`, args...).Scan(&head)
+	return head, err
+}

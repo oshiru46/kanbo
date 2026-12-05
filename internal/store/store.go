@@ -308,6 +308,7 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"steps", "merge_from", "TEXT NOT NULL DEFAULT ''"},
 	{"steps", "merge_to", "TEXT NOT NULL DEFAULT ''"},
 	{"steps", "resumes", "INTEGER NOT NULL DEFAULT 0"},
+	{"steps", "checked_head", "TEXT NOT NULL DEFAULT ''"},
 	{"projects", "kind", "TEXT NOT NULL DEFAULT 'other'"},
 }
 
