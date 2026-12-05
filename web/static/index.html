@@ -367,7 +367,7 @@ function landing(s) {
 }
 
 // What a run may do beyond changing files in its work folder, as a short warning.
-const runNotes = w => (w.allow_shell ? ' · コマンドを実行します' : '') + (w.will_push ? ' · 作業用ブランチを push します' : '') + (w.will_merge ? ' · 終わったら自動でマージます' : '');
+const runNotes = w => (w.allow_shell ? ' · コマンドを実行します' : '') + (w.will_push ? ' · 作業用ブランチを push します' : '') + (w.will_merge ? ' · 終わったら自動でマージします' : '');
 
 // Agent picker shown next to the re-run buttons. "keep" sends no change; "" returns the task to the default.
 const KEEP = 'keep';
@@ -1141,7 +1141,7 @@ function renderEnvs() {
       <label class="row" style="gap:5px"><input type="checkbox" data-f="auto_ops"${e.auto_ops ? 'checked' : ''}> 頼まれた操作を承認なしで実行する</label>
       <small>エージェントは、作業フォルダの外に届くコマンド（ツールのインストールなど）を自分では実行せず、Kanbo に頼みます。オフのときは、コマンドを見て「実行する」か「見送る」を選びます。オンにすると確認なしで実行されます（人から届いた文面を含むタスクは、必ず承認待ちになります）。</small>
       <label class="row" style="gap:5px"><input type="checkbox" data-f="manual_merge" ${e.manual_merge ? 'checked' : ''}> 変更を自動でマージしない</label>
-      <small>オフのとき、タスクのステップがすべて成功すると、変更を元のブランチに自動でマージます。衝突などでマージできないときだけ、タスクの一覧に出ます。</small>
+      <small>オフのとき、タスクのステップがすべて成功すると、変更を元のブランチに自動でマージします。衝突などでマージできないときだけ、タスクの一覧に出ます。</small>
       <label>push してよいリポジトリ（1行に1つ。空なら push しない。push するのは作業用ブランチだけ。マージ後の push は下の欄で別に選ぶ）<textarea data-f="push_repos" style="min-height:40px" placeholder="例：${e.kind === 'wsl' ? '/home/you/src/kanbo' : 'D:\\workspace\\kanbo'}">${esc((e.push_repos || []).join('\n'))}</textarea></label>
       <label>マージ後に、マージ先のブランチ（main など）も push するリポジトリ（1行に1つ。上の「push してよい」にも入れたものだけ有効。空なら手作業のまま。強制 push はしない）<textarea data-f="release_push_repos" style="min-height:40px">${esc((e.release_push_repos || []).join('\n'))}</textarea></label>
       <label>マージする前に実行する検査のコマンド（作業用ブランチで実行し、失敗したらマージしない。1行に1つ、「リポジトリのフォルダ =&gt; コマンド」の形。空なら何もしない）<textarea data-f="before_merge" style="min-height:40px" placeholder="例：${e.kind === 'wsl' ? '/home/you/src/kanbo =&gt; go vet ./...' : 'D:\\workspace\\kanbo =&gt; go vet ./...'}">${esc((e.before_merge || []).map(c => c.repo + ' => ' + c.command).join('\n'))}</textarea></label>
