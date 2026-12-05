@@ -373,3 +373,17 @@ func TestAgentSelection(t *testing.T) {
 }
 
 func (f *fakeLLM) CanSearch(string) bool { return f.canSearch }
+
+// A restart that waits for idleness stops new jobs from starting, so that it gets there.
+func TestDrainStartsNoNewJob(t *testing.T) {
+	h := newHarness(t, triageTask("候補日を返信"), workOut("火曜と木曜が候補", "火曜はいかがでしょうか。", ""))
+	h.add("来週の候補日を教えてください")
+	h.eng.Drain(true)
+	if n := h.drain(); n != 0 {
+		t.Fatalf("a draining engine ran %d jobs", n)
+	}
+	h.eng.Drain(false)
+	if n := h.drain(); n != 2 {
+		t.Fatalf("want 2 jobs after draining ended, ran %d", n)
+	}
+}
