@@ -33,7 +33,7 @@ func main() {
 	port := flag.String("port", "8787", "port to listen on (loopback only)")
 	dbPath := flag.String("db", filepath.Join("data", "kanbo.db"), "SQLite database file")
 	triageAgent := flag.String("triage-agent", "claude:haiku", `default agent for triage, as "provider" or "provider:model"`)
-	workAgent := flag.String("work-agent", "claude:sonnet", `default agent for research and drafting, as "provider" or "provider:model"`)
+	workAgent := flag.String("work-agent", "claude", `default agent for research and drafting, as "provider" or "provider:model" (no model: the CLI's own default)`)
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -139,7 +139,7 @@ func run(port, dbPath, triageAgent, workAgent, notice string) (restart bool, err
 	// somewhere to route them until the user sets up more. Removing it later is respected.
 	envAgent := "codex"
 	if reg.Validate("claude") == nil {
-		envAgent = "claude:sonnet"
+		envAgent = "claude" // no model named: the CLI's own default, which moves on to newer models by itself
 	}
 	if created, err := st.EnsureDefaultEnvironment(context.Background(), "このPC（ローカル）", envAgent); err != nil {
 		return false, err

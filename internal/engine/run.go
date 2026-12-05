@@ -291,7 +291,7 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	timedOut := false
 	err = e.traced(ctx, "run", "", st.TaskID, t.agent, in, &out, limit, func(ctx context.Context, in string) (llm.Response, error) {
 		resp, err := e.Coder.Code(ctx, llm.CodeRequest{Request: llm.Request{System: codePrompt, Input: in, Schema: codeSchema, Model: t.agent},
-			Dir: wt, Distro: h.distro, AllowShell: t.env.AllowShell, AllowWeb: t.env.AllowWeb, Progress: say, Herdr: inHerdr})
+			Dir: wt, Distro: h.distro, AllowShell: t.env.AllowShell, AllowWeb: t.env.AllowWeb, Native: t.env.Native, Progress: say, Herdr: inHerdr})
 		timedOut = err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)
 		return resp, err
 	})

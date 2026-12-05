@@ -484,6 +484,7 @@ type Choice struct {
 }
 
 var choices = []Choice{
+	{"claude", "Claude（既定モデル）"},
 	{"claude:haiku", "Claude Haiku"},
 	{"claude:sonnet", "Claude Sonnet"},
 	{"claude:opus", "Claude Opus"},

@@ -82,7 +82,7 @@ func herdrRun(t *testing.T, f *fakeHerdr) (Response, error, []string) {
 	req := CodeRequest{Request: Request{System: "SYSTEM", Input: `{"step":1}`, Schema: `{"type":"object"}`, Model: "sonnet"}, Dir: f.dir,
 		Herdr: &HerdrRun{Label: "Kanbo: メモ", Blocked: func(what string) { blocked = append(blocked, what) }}}
 	h := &herdrCLI{run: f.run}
-	resp, err := runInHerdr(context.Background(), h, req, "Read,Edit")
+	resp, err := runInHerdr(context.Background(), h, req, codeArgs(req))
 	if _, statErr := os.Stat(filepath.Join(f.dir, herdrStepDir)); !os.IsNotExist(statErr) {
 		t.Errorf("the hand-over folder must be gone afterwards: %v", statErr)
 	}
@@ -102,7 +102,7 @@ func TestHerdrRun(t *testing.T) {
 		t.Errorf("first call %q, want %q", f.calls[0], want)
 	}
 	start := f.calls[1]
-	for _, want := range []string{"--kind claude --pane w7:p1", "-- --safe-mode --model sonnet --permission-mode acceptEdits --tools Read,Edit --allowedTools Read,Edit --system-prompt-file " + filepath.Join(f.dir, herdrStepDir, "system.md")} {
+	for _, want := range []string{"--kind claude --pane w7:p1", "-- --append-system-prompt-file " + filepath.Join(f.dir, herdrStepDir, "system.md") + " --model sonnet --safe-mode --permission-mode acceptEdits --tools Read,Edit,Write,Glob,Grep --allowedTools Read,Edit,Write,Glob,Grep"} {
 		if !strings.Contains(start, want) {
 			t.Errorf("agent start %q lacks %q", start, want)
 		}
@@ -124,7 +124,7 @@ func TestHerdrRunHandsTheStepOver(t *testing.T) {
 		return f.run(ctx, args...)
 	}}
 	req := CodeRequest{Request: Request{System: "SYSTEM", Input: `{"step":1}`, Schema: `{"type":"object","x":1}`, Model: "sonnet"}, Dir: f.dir, Herdr: &HerdrRun{}}
-	if _, err := runInHerdr(context.Background(), h, req, "Read"); err != nil {
+	if _, err := runInHerdr(context.Background(), h, req, codeArgs(req)); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(system, "SYSTEM") || !strings.Contains(system, `{"type":"object","x":1}`) || !strings.Contains(system, "result.json") || input != `{"step":1}` {

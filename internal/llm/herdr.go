@@ -190,11 +190,11 @@ const herdrNudges = 2
 
 // codeInHerdr runs the request as an interactive agent session in a herdr workspace and returns what the
 // agent wrote as its result.
-func (c *ClaudeCLI) codeInHerdr(ctx context.Context, req CodeRequest, tools string) (Response, error) {
-	return runInHerdr(ctx, newHerdrCLI(place{req.Distro}), req, tools)
+func (c *ClaudeCLI) codeInHerdr(ctx context.Context, req CodeRequest, may []string) (Response, error) {
+	return runInHerdr(ctx, newHerdrCLI(place{req.Distro}), req, may)
 }
 
-func runInHerdr(ctx context.Context, h *herdrCLI, req CodeRequest, tools string) (Response, error) {
+func runInHerdr(ctx context.Context, h *herdrCLI, req CodeRequest, may []string) (Response, error) {
 	bg := context.WithoutCancel(ctx)
 	say := func(line string) {
 		if req.Progress != nil {
@@ -249,10 +249,14 @@ func runInHerdr(ctx context.Context, h *herdrCLI, req CodeRequest, tools string)
 	rand.Read(raw)
 	name := "kanbo-" + hex.EncodeToString(raw)
 	say("herdr の作業場所「" + label + "」でエージェントを起動します（herdr の画面で見られます）")
-	// The same confinement as a headless run: no customizations from the repository, the file tools only,
-	// edits accepted without asking inside the work folder.
+	// What it may use is the same as in a headless run (see codeArgs), and so is the system prompt: added to
+	// the CLI's own. No model named leaves the choice to the CLI.
 	args := []string{"agent", "start", name, "--kind", "claude", "--pane", ws.RootPane.ID, "--timeout", "60000", "--",
-		"--safe-mode", "--model", req.Model, "--permission-mode", "acceptEdits", "--tools", tools, "--allowedTools", tools, "--system-prompt-file", system}
+		"--append-system-prompt-file", system}
+	if req.Model != "" {
+		args = append(args, "--model", req.Model)
+	}
+	args = append(args, may...)
 	status := ""
 	if _, err := h.call(ctx, args...); herdrCode(err) == "agent_not_ready" {
 		// It asks something before it is ready: whether the folder is trusted, say. That is the human's to answer.

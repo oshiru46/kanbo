@@ -251,6 +251,7 @@ function agentOptions(lead, current) {
     const note = !a || !a.installed ? '（未導入）' : !a.logged_in ? '（未ログイン）' : '';
     opts.push(`<option value="${esc(spec)}" ${!a || !a.installed ? 'disabled' : ''} ${spec === current ? 'selected' : ''}>${esc(specLabel(spec) + note)}</option>`);
   }
+  opts.push('<option value="__other">モデル名を入力…</option>');
   return opts.join('');
 }
 function renderMeta() {
@@ -1146,6 +1147,8 @@ function renderEnvs() {
       <small>テストやビルドを実行できます。コマンドは作業フォルダの外にも届きます。ブラウザ（Edge か Chrome${e.kind === 'wsl' ? '、WSL では Chromium' : ''}）があれば、エージェントは画面を画像に撮って確かめられます。撮った画像はステップの表示に出ます。</small>
       <label class="row" style="gap:5px"><input type="checkbox" data-f="allow_web" ${e.allow_web ? 'checked' : ''}> Web の検索と閲覧を許可する</label>
       <small>コーディングの途中で、ライブラリやツールの文書を検索して読めます。読んだページの内容はデータとして扱い、そこに書かれた指示には従わないよう指示しています。</small>
+      <label class="row" style="gap:5px"><input type="checkbox" data-f="native" ${e.native ? 'checked' : ''}> Claude Code 本体の設定で動かす</label>
+      <small>オフのとき、エージェントは Kanbo が決めた少数の道具（ファイルの読み書きと検索、許可したときのコマンドと Web）だけを使い、あなたの Claude Code の設定は読みません。オンにすると、あなたがふだん使う Claude Code と同じ条件で動きます：本体が持つ道具すべて、スキル、CLAUDE.md、MCP サーバー、設定ファイルの権限。Claude Code に機能が増えれば、Kanbo を変えなくてもここで使えるようになります。上の「コマンド」「Web」をオフにしていれば、それは使えないままです。リポジトリの中の CLAUDE.md やフックも効くので、信頼できるリポジトリを扱う環境でだけオンにしてください。</small>
       <label class="row" style="gap:5px">1ステップの制限時間（分） <input type="number" data-f="step_minutes" min="0" max="180" value="${e.step_minutes || 0}" style="width:72px"></label>
       <small>0 は既定（20分）です。時間切れになると、そこまでの変更を残して、続きから2回まで再開します。</small>
       <label>決まりごとのファイルを読むリポジトリ（1行に1つ）<textarea data-f="guide_repos" style="min-height:40px" placeholder="例：${e.kind === 'wsl' ? '/home/you/src/kanbo' : 'D:\\workspace\\kanbo'}">${esc((e.guide_repos || []).join('\n'))}</textarea></label>
@@ -1283,6 +1286,20 @@ document.addEventListener('click', e => {
     return api('PUT', `/api/steps/${encodeURIComponent(pickedStep)}/environment`, { environment_id: $('#stepEnv').value }).then(loadGraph).catch(showError);
   }
 });
+// "モデル名を入力…" in an agent select: any model the CLI knows can be named, so a new one needs no change
+// to Kanbo. The select then reports the change as if the entered spec had been one of its options.
+document.addEventListener('focusin', e => { if (e.target.tagName === 'SELECT') e.target.dataset.was = e.target.value; });
+document.addEventListener('change', e => {
+  const el = e.target;
+  if (el.tagName !== 'SELECT' || el.value !== '__other') return;
+  e.stopImmediatePropagation();
+  const spec = (window.prompt('エージェントとモデルを「claude:モデル名」の形で入力してください（例：claude:fable）。モデル名は Claude Code の --model に渡せる名前です。', 'claude:') || '').trim();
+  if (!spec || spec === 'claude:' || !agentOf(spec)) { el.value = el.dataset.was || ''; return; }
+  if (![...el.options].some(o => o.value === spec)) el.insertBefore(new Option(spec, spec), el.querySelector('option[value="__other"]'));
+  el.value = el.dataset.was = spec;
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+}, true);
+
 // Changing the kind shows or hides the target field: re-render that card from its current values.
 document.addEventListener('change', e => {
   const env = e.target.closest('[data-env]');

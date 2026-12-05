@@ -24,7 +24,7 @@ type settingChange struct {
 }
 
 // The schema of the changes, shared by the task's answer and its plan's parts.
-const settingsSchema = `{"type":"array","items":{"type":"object","properties":{"setting":{"type":"string","enum":["workdirs_add","workdirs_remove","allow_shell","auto_run","auto_ops","manual_merge","host_work","herdr","push_repos_add","push_repos_remove","release_push_repos_add","release_push_repos_remove","after_merge_add","after_merge_remove","before_merge_add","before_merge_remove","allow_web","guide_repos_add","guide_repos_remove","step_minutes"]},"value":{"type":"string"},"repo":{"type":"string"}},"required":["setting","value","repo"],"additionalProperties":false}}`
+const settingsSchema = `{"type":"array","items":{"type":"object","properties":{"setting":{"type":"string","enum":["workdirs_add","workdirs_remove","allow_shell","auto_run","auto_ops","manual_merge","host_work","herdr","push_repos_add","push_repos_remove","release_push_repos_add","release_push_repos_remove","after_merge_add","after_merge_remove","before_merge_add","before_merge_remove","allow_web","native","guide_repos_add","guide_repos_remove","step_minutes"]},"value":{"type":"string"},"repo":{"type":"string"}},"required":["setting","value","repo"],"additionalProperties":false}}`
 
 // envSettings are an environment's settings as the secretary is shown them.
 type envSettings struct {
@@ -42,11 +42,12 @@ type envSettings struct {
 	AllowWeb    bool                 `json:"allow_web"`
 	GuideRepos  []string             `json:"guide_repos"`
 	// StepMinutes is 0 for the default.
-	StepMinutes int `json:"step_minutes"`
+	StepMinutes int  `json:"step_minutes"`
+	Native      bool `json:"native"`
 }
 
 func settingsOf(env store.Environment) envSettings {
-	s := envSettings{env.Workdirs, env.AllowShell, env.AutoRun, env.AutoOps, env.ManualMerge, env.HostWork, env.Herdr, env.PushRepos, env.ReleasePushRepos, env.AfterMerge, env.BeforeMerge, env.AllowWeb, env.GuideRepos, env.StepMinutes}
+	s := envSettings{env.Workdirs, env.AllowShell, env.AutoRun, env.AutoOps, env.ManualMerge, env.HostWork, env.Herdr, env.PushRepos, env.ReleasePushRepos, env.AfterMerge, env.BeforeMerge, env.AllowWeb, env.GuideRepos, env.StepMinutes, env.Native}
 	if s.GuideRepos == nil {
 		s.GuideRepos = []string{}
 	}
@@ -80,6 +81,7 @@ var settingSwitches = []struct {
 	{"host_work", "リポジトリのない作業を実行する", func(e *store.Environment) *bool { return &e.HostWork }},
 	{"herdr", "herdr で実行する", func(e *store.Environment) *bool { return &e.Herdr }},
 	{"allow_web", "Web の検索と閲覧を許可する", func(e *store.Environment) *bool { return &e.AllowWeb }},
+	{"native", "Claude Code 本体の設定で動かす", func(e *store.Environment) *bool { return &e.Native }},
 }
 
 func minutesLabel(m int) string {

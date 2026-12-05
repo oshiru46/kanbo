@@ -122,3 +122,18 @@ func TestSSHCommandQuotesEveryWord(t *testing.T) {
 		t.Fatal("SSHHost does not read SSHTarget")
 	}
 }
+
+// A confined run names its tools and shuts the user's customizations out. A native run names no tools, so
+// it gets whatever the CLI has, less what the environment forbids and what acts outside the step.
+func TestCodeArgs(t *testing.T) {
+	got := strings.Join(codeArgs(CodeRequest{AllowShell: true}), " ")
+	if want := "--safe-mode --permission-mode acceptEdits --tools Read,Edit,Write,Glob,Grep,Bash --allowedTools Read,Edit,Write,Glob,Grep,Bash"; got != want {
+		t.Errorf("confined: %q", got)
+	}
+	got = strings.Join(codeArgs(CodeRequest{Native: true, AllowWeb: true}), " ")
+	if strings.Contains(got, "--safe-mode") || strings.Contains(got, "--tools") ||
+		!strings.Contains(got, "--allowedTools Read,Edit,Write,Glob,Grep,WebSearch,WebFetch") ||
+		!strings.HasSuffix(got, "--disallowedTools "+outsideStep+",Bash") {
+		t.Errorf("native: %q", got)
+	}
+}

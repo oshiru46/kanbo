@@ -55,9 +55,9 @@ func (c *ClaudeCLI) Structured(ctx context.Context, req Request) (Response, erro
 	// Run outside any project so no repository files or CLAUDE.md reach the model.
 	if req.WebSearch {
 		// Search only: no page fetching, no files, no commands. Checked by hand against Claude Code 2.1.
-		return c.run(ctx, req, os.TempDir(), "", nil, "--tools", "WebSearch", "--allowedTools", "WebSearch")
+		return c.run(ctx, req, os.TempDir(), "", nil, false, "--safe-mode", "--tools", "WebSearch", "--allowedTools", "WebSearch")
 	}
-	return c.run(ctx, req, os.TempDir(), "", nil, "--tools", "")
+	return c.run(ctx, req, os.TempDir(), "", nil, false, "--safe-mode", "--tools", "")
 }
 
 // CodeRequest asks an agent to change the files in Dir and report what it did as structured output.
@@ -72,6 +72,8 @@ type CodeRequest struct {
 	Herdr *HerdrRun
 	// AllowShell also lets it run commands. Commands are not confined to Dir.
 	AllowShell bool
+	// Native runs it the way the user's own Claude Code is set up instead of confined (see Code).
+	Native bool
 	// AllowWeb also lets it search the web and read pages.
 	AllowWeb bool
 	// Progress, when set, is called while the agent works with short lines saying what it is doing.
@@ -84,9 +86,29 @@ type Coder interface {
 	CanCode(spec string) bool
 }
 
-// Code runs the CLI inside req.Dir with the file tools. Edits are accepted without asking, which the CLI
-// allows only inside the working directory; --safe-mode keeps the file tools confined to it as well.
+// Code runs the CLI inside req.Dir. Kanbo's instructions are added to the CLI's own system prompt, so
+// what the CLI knows about working well stays, and gets better as the CLI does.
+//
+// Confined (the default), it gets the file tools only and none of the user's customizations (--safe-mode).
+// Edits are accepted without asking, which the CLI allows only inside the working directory.
+//
+// Native, it runs the way the user's own Claude Code is set up: every tool the CLI has, skills, CLAUDE.md,
+// MCP servers, and the permissions in the user's settings. Only what the environment forbids and what would
+// act outside the step is taken away, so tools the CLI gains later arrive without a change here.
 func (c *ClaudeCLI) Code(ctx context.Context, req CodeRequest) (Response, error) {
+	args := codeArgs(req)
+	if req.Herdr != nil {
+		return c.codeInHerdr(ctx, req, args)
+	}
+	return c.run(ctx, req.Request, req.Dir, req.Distro, req.Progress, true, args...)
+}
+
+// outsideStep are tools that act beyond the step they are used in: schedules, other sessions, worktrees
+// of their own. Kanbo runs the steps and owns the work folder, so a native run does not get them.
+const outsideStep = "CronCreate,CronDelete,RemoteTrigger,ScheduleWakeup,PushNotification,SendMessage,EnterWorktree,ExitWorktree"
+
+// codeArgs are the CLI arguments that say what a coding run may use.
+func codeArgs(req CodeRequest) []string {
 	tools := "Read,Edit,Write,Glob,Grep"
 	if req.AllowShell {
 		tools += ",Bash"
@@ -94,17 +116,25 @@ func (c *ClaudeCLI) Code(ctx context.Context, req CodeRequest) (Response, error)
 	if req.AllowWeb {
 		tools += ",WebSearch,WebFetch"
 	}
-	if req.Herdr != nil {
-		return c.codeInHerdr(ctx, req, tools)
+	if !req.Native {
+		return []string{"--safe-mode", "--permission-mode", "acceptEdits", "--tools", tools, "--allowedTools", tools}
 	}
-	return c.run(ctx, req.Request, req.Dir, req.Distro, req.Progress, "--permission-mode", "acceptEdits", "--tools", tools, "--allowedTools", tools)
+	// The same tools are allowed without asking; any other needs the user's settings to allow it.
+	deny := outsideStep
+	if !req.AllowShell {
+		deny += ",Bash"
+	}
+	if !req.AllowWeb {
+		deny += ",WebSearch,WebFetch"
+	}
+	return []string{"--permission-mode", "acceptEdits", "--allowedTools", tools, "--disallowedTools", deny}
 }
 
 func (c *ClaudeCLI) CanCode(string) bool { return true }
 
 // run starts the CLI and reads its answer. With progress set, the CLI streams what it does as it goes and
 // the answer is the stream's closing line. With distro set, the CLI of that WSL distribution is started there.
-func (c *ClaudeCLI) run(ctx context.Context, req Request, dir, distro string, progress func(string), toolArgs ...string) (Response, error) {
+func (c *ClaudeCLI) run(ctx context.Context, req Request, dir, distro string, progress func(string), add bool, toolArgs ...string) (Response, error) {
 	f, err := os.CreateTemp("", "kanbo-prompt-*.md")
 	if err != nil {
 		return Response{}, err
@@ -133,8 +163,16 @@ func (c *ClaudeCLI) run(ctx context.Context, req Request, dir, distro string, pr
 		}
 	}
 
-	args := []string{"-p", "--safe-mode", "--no-session-persistence", "--system-prompt-file", prompt,
-		"--json-schema", req.Schema, "--model", req.Model}
+	// add puts the system prompt after the CLI's own instead of in its place. No model named leaves the
+	// choice to the CLI, which then follows the user's default as that moves on to newer models.
+	system := "--system-prompt-file"
+	if add {
+		system = "--append-system-prompt-file"
+	}
+	args := []string{"-p", "--no-session-persistence", system, prompt, "--json-schema", req.Schema}
+	if req.Model != "" {
+		args = append(args, "--model", req.Model)
+	}
 	if progress == nil {
 		args = append(args, "--output-format", "json")
 	} else {

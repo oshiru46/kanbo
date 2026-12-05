@@ -73,7 +73,11 @@ type Environment struct {
 	// (AGENTS.md or CLAUDE.md at the top) are handed to coding steps as the user's rules for working there.
 	GuideRepos []string `json:"guide_repos"`
 	// AllowWeb lets the agent search the web and read pages while it works on a coding step.
-	AllowWeb  bool  `json:"allow_web"`
+	AllowWeb bool `json:"allow_web"`
+	// Native runs coding steps the way Claude Code itself is set up for this user: its own tools, skills,
+	// CLAUDE.md, MCP servers and permissions, instead of the fixed, narrow set Kanbo otherwise allows. What
+	// Claude Code gains later then reaches the steps without a change to Kanbo. Off is the confined way.
+	Native    bool  `json:"native"`
 	CreatedAt int64 `json:"created_at"`
 }
 
@@ -107,13 +111,13 @@ type Rule struct {
 	Enabled bool   `json:"enabled"`
 }
 
-const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at,auto_run,allow_shell,push_repos,manual_merge,auto_ops,after_merge,host_work,herdr,step_minutes,guide_repos,allow_web,before_merge,release_push_repos`
+const envCols = `id,name,kind,target,agent,workdirs,max_parallel,enabled,is_default,auto,created_at,auto_run,allow_shell,push_repos,manual_merge,auto_ops,after_merge,host_work,herdr,step_minutes,guide_repos,allow_web,before_merge,release_push_repos,native`
 
 func scanEnv(row interface{ Scan(...any) error }) (Environment, error) {
 	var e Environment
 	var dirs, push, after, guide, before, release string
 	err := row.Scan(&e.ID, &e.Name, &e.Kind, &e.Target, &e.Agent, &dirs, &e.MaxParallel, &e.Enabled, &e.Default, &e.Auto, &e.CreatedAt,
-		&e.AutoRun, &e.AllowShell, &push, &e.ManualMerge, &e.AutoOps, &after, &e.HostWork, &e.Herdr, &e.StepMinutes, &guide, &e.AllowWeb, &before, &release)
+		&e.AutoRun, &e.AllowShell, &push, &e.ManualMerge, &e.AutoOps, &after, &e.HostWork, &e.Herdr, &e.StepMinutes, &guide, &e.AllowWeb, &before, &release, &e.Native)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, ErrNotFound
 	}
@@ -255,14 +259,14 @@ func (s *Store) SaveEnvironment(ctx context.Context, e Environment) (Environment
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if e.ID == "" {
 			e.ID, e.CreatedAt = newID("env"), nowMS()
-			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			if _, err := tx.ExecContext(ctx, `INSERT INTO environments(`+envCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				e.ID, e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.Auto, e.CreatedAt,
-				e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb, string(before), string(release)); err != nil {
+				e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb, string(before), string(release), e.Native); err != nil {
 				return err
 			}
 		} else {
-			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=?, auto_run=?, allow_shell=?, push_repos=?, manual_merge=?, auto_ops=?, after_merge=?, host_work=?, herdr=?, step_minutes=?, guide_repos=?, allow_web=?, before_merge=?, release_push_repos=? WHERE id=?`,
-				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb, string(before), string(release), e.ID)
+			res, err := tx.ExecContext(ctx, `UPDATE environments SET name=?, kind=?, target=?, agent=?, workdirs=?, max_parallel=?, enabled=?, is_default=?, auto_run=?, allow_shell=?, push_repos=?, manual_merge=?, auto_ops=?, after_merge=?, host_work=?, herdr=?, step_minutes=?, guide_repos=?, allow_web=?, before_merge=?, release_push_repos=?, native=? WHERE id=?`,
+				e.Name, e.Kind, e.Target, e.Agent, string(dirs), e.MaxParallel, e.Enabled, e.Default, e.AutoRun, e.AllowShell, string(push), e.ManualMerge, e.AutoOps, string(after), e.HostWork, e.Herdr, e.StepMinutes, string(guide), e.AllowWeb, string(before), string(release), e.Native, e.ID)
 			if err != nil {
 				return err
 			}
