@@ -112,8 +112,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/settings", s.saveSettings)
 	mux.HandleFunc("POST /api/notifications/test", s.testNotification)
 	mux.HandleFunc("GET /api/stream", s.stream)
-	mux.Handle("GET /", http.FileServerFS(s.UI))
+	mux.Handle("GET /", noCache(http.FileServerFS(s.UI)))
 	return s.guard(mux)
+}
+
+// noCache makes the browser ask again for the page each time it is opened, so that after a redeploy a reload
+// gets the new screen, not one it kept. (The embedded files carry no date for the browser to check against.)
+func noCache(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // guard is the stage-1 stand-in for authentication. The server binds to loopback only; this additionally

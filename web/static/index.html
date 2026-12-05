@@ -133,8 +133,9 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
   <div id="whereMeta" class="phead" style="flex-wrap:nowrap;min-width:0;overflow:hidden"></div>
   <div class="spacer"></div>
   <span id="err"></span>
+  <button id="reloadNew" class="primary" hidden title="この画面は、更新される前の Kanbo のものです。読み込み直すと、新しい画面になります">新しい版に更新されました · 再読み込み</button>
   <span class="pill" id="conn">接続中…</span>
-  <div class="brand"><span>✳</span> Kanbo <small id="ver" title="動いている Kanbo の版"></small></div>
+  <div class="brand"><span>✳</span> Kanbo <small id="ver" title="この画面の Kanbo の版"></small></div>
 </header>
 <div id="setTabs" class="tabs" hidden><button data-settab="agent">エージェント</button><button data-settab="envs">実行環境</button><button data-settab="memory">覚えていること</button></div>
 <section id="settings" class="settings" hidden>
@@ -263,8 +264,16 @@ function agentOptions(lead, current) {
   opts.push('<option value="__other">モデル名を入力…</option>');
   return opts.join('');
 }
+// The version of the Kanbo this page was loaded from. A page left open keeps running its own script after a
+// redeploy, so it shows its own version, and offers a reload once the server says it is another.
+let pageVersion = null;
+function noteVersion(v) {
+  if (pageVersion === null) pageVersion = v || '';
+  $('#ver').textContent = pageVersion;
+  $('#reloadNew').hidden = (v || '') === pageVersion;
+}
 function renderMeta() {
-  $('#ver').textContent = meta.version || '';
+  noteVersion(meta.version);
   $('#agentStatus').innerHTML = meta.agents.map(a => {
     const st = !a.installed ? ['未導入', 'bad'] : a.logged_in ? ['ログイン済み', 'go'] : ['未ログイン', 'wait'];
     const hint = a.installed && !a.logged_in ? `<small>ターミナルで <code>${esc(a.login_command)}</code> を実行してください。</small>` : '';
@@ -1565,7 +1574,12 @@ loadMeta().then(() => showView(view, view === 'tasks' ? hashView.filter : undefi
 
 const es = new EventSource('/api/stream');
 es.addEventListener('changed', () => refresh().catch(showError));
-es.onopen = () => { $('#conn').textContent = '● 接続中'; $('#conn').className = 'pill go'; };
+es.onopen = () => {
+  $('#conn').textContent = '● 接続中'; $('#conn').className = 'pill go';
+  // A reconnection is where a restart shows: ask which version is running now.
+  if (pageVersion !== null) api('GET', '/api/agents').then(m => noteVersion(m.version)).catch(() => {});
+};
+$('#reloadNew').addEventListener('click', () => location.reload());
 es.onerror = () => { $('#conn').textContent = '切断 · 再接続中'; $('#conn').className = 'pill bad'; };
 </script>
 </body>

@@ -101,6 +101,8 @@ func TestTaskEndpointsReportStateErrors(t *testing.T) {
 	}
 	if got := do(h, "GET", "/", "", nil); got.Code != http.StatusOK || got.Body.String() != "ui" {
 		t.Errorf("ui not served: %d %q", got.Code, got.Body.String())
+	} else if cc := got.Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Errorf("the ui may be kept by the browser after a redeploy: Cache-Control %q", cc)
 	}
 }
 
