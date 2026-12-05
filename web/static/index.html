@@ -1138,7 +1138,7 @@ function renderEnvs() {
         <label class="row" style="gap:5px"><input type="checkbox" data-f="enabled" ${e.enabled ? 'checked' : ''}> 有効</label>
         <label class="row" style="gap:5px"><input type="checkbox" data-f="default" ${e.default ? 'checked' : ''}> 既定にする</label>
       </div>
-      ${e.kind === 'remote' ? '<small>この種類の環境では、まだ実行できません。振り分けだけを記録します。</small>' : ''}
+      ${e.kind === 'remote' ? '<small>~/.ssh/config のホスト名（または user@host）を指定します。パスワードなしで入れること（鍵認証・ssh-agent）が必要です。作業フォルダは相手側の / から始まるパスで指定します。</small>' : ''}
       ${e.kind === 'wsl' ? '<small>git もエージェントも WSL の中で動きます。フォルダやリポジトリの場所は、WSL の中のパス（/home/you/src など）で書きます。</small>' : ''}
       <label class="row" style="gap:5px"><input type="checkbox" data-f="auto_run" ${e.auto_run ? 'checked' : ''}> 承認なしで実行する</label>
       <small>オンでも、人から届いた文面を含むタスクは必ず承認待ちになります。</small>

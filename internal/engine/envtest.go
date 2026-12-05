@@ -43,10 +43,6 @@ func (e *Engine) TestEnvironment(ctx context.Context, env store.Environment, age
 		out = append(out, store.EnvCheck{Name: name, Status: status, Detail: detail})
 	}
 
-	if env.Kind == store.EnvRemote {
-		add("実行", checkFail, "Kanbo は、リモートの環境での実行にまだ対応していません。登録と振り分けはできますが、この環境に振り分けられたステップはファイルを書き換えず、文章での変更案になります。")
-		return out
-	}
 	h, where := hostOf(env), "このPC"
 	if env.Kind == store.EnvWSL {
 		// Everything below is looked at inside the distribution: that is where the steps run.
@@ -55,6 +51,13 @@ func (e *Engine) TestEnvironment(ctx context.Context, env store.Environment, age
 			return out
 		}
 		where = "WSL（" + env.Target + "）"
+	}
+	if env.Kind == store.EnvRemote {
+		c := sshHost(ctx, env.Target)
+		if out = append(out, c); c.Status != checkOK {
+			return out
+		}
+		where = "リモート（" + env.Target + "）"
 	}
 
 	spec := env.Agent
@@ -82,7 +85,7 @@ func (e *Engine) TestEnvironment(ctx context.Context, env store.Environment, age
 	case e.Coder == nil || e.WorkRoot == "":
 		add("エージェント", checkFail, "この Kanbo では実行が有効になっていません。")
 	case !h.local() && id != "claude":
-		add("エージェント", checkFail, "「"+spec+"」は WSL の中ではまだ動かせません（対応しているのは Claude です）。")
+		add("エージェント", checkFail, "「"+spec+"」は WSL やリモートの中ではまだ動かせません（対応しているのは Claude です）。")
 	case found == nil || !found.Installed:
 		add("エージェント", checkFail, "「"+spec+"」の CLI が"+where+"に見つかりません。")
 	case !e.Coder.CanCode(spec):
@@ -102,7 +105,7 @@ func (e *Engine) TestEnvironment(ctx context.Context, env store.Environment, age
 	if !h.local() {
 		// A fresh distribution has no name and address for commits, and git then refuses to commit.
 		if _, err := h.output(ctx, "git", "var", "GIT_AUTHOR_IDENT"); err != nil {
-			add("git の名前とメール", checkWarn, "コミットに使う名前とメールが、WSL の中の git に設定されていません。WSL のターミナルで git config --global user.name と git config --global user.email を設定してください（リポジトリごとに設定してあれば、そのリポジトリでは実行できます）。")
+			add("git の名前とメール", checkWarn, "コミットに使う名前とメールが、"+where+"の git に設定されていません。"+where+"のターミナルで git config --global user.name と git config --global user.email を設定してください（リポジトリごとに設定してあれば、そのリポジトリでは実行できます）。")
 		} else {
 			add("git の名前とメール", checkOK, "コミットに使う名前とメールがあります。")
 		}
@@ -129,7 +132,7 @@ func (e *Engine) TestEnvironment(ctx context.Context, env store.Environment, age
 		exists, isDir, repos := h.folder(ctx, d)
 		switch {
 		case !h.local() && !strings.HasPrefix(d, "/"):
-			add(name, checkFail, "WSL の中のパス（/ で始まる）で指定してください。Windows のフォルダは /mnt/c/… の形になります。")
+			add(name, checkFail, "WSL やリモートでは、その中のパス（/ で始まる）で指定してください。Windows のフォルダは /mnt/c/… の形になります。")
 		case !exists:
 			add(name, checkFail, "見つかりません。")
 		case !isDir:
@@ -199,7 +202,7 @@ func (h host) tempDir(ctx context.Context, prefix string) (dir string, remove fu
 		return dir, func() { os.RemoveAll(dir) }, nil
 	}
 	if dir, err = h.output(ctx, "mktemp", "-d", "/tmp/"+prefix+"XXXXXX"); err != nil || !strings.HasPrefix(dir, "/tmp/") {
-		return "", nil, errors.New("WSL の中に一時フォルダを作れませんでした")
+		return "", nil, errors.New("WSL またはリモートの中に一時フォルダを作れませんでした")
 	}
 	return dir, func() { h.removeAll(context.WithoutCancel(ctx), dir) }, nil
 }
@@ -308,3 +311,25 @@ func hasDistro(list, target string) (found bool, all []string) {
 	}
 	return found, all
 }
+
+// sshHost says whether an SSH host can be reached without asking anything: that is how steps start there.
+func sshHost(ctx context.Context, target string) store.EnvCheck {
+	const name = "SSH の接続"
+	fail := func(detail string) store.EnvCheck {
+		return store.EnvCheck{Name: name, Status: checkFail, Detail: detail}
+	}
+	if strings.TrimSpace(target) == "" || strings.HasPrefix(target, "-") || strings.ContainsAny(target, " \t\r\n") {
+		return fail("接続先が正しくありません。~/.ssh/config のホスト名（または user@host）を指定してください。")
+	}
+	if _, err := exec.LookPath("ssh"); err != nil {
+		return fail("ssh コマンドがこのPCに見つかりません。")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if err := h2(target).command(ctx, "", nil, "true").Run(); err != nil {
+		return fail("接続できませんでした。パスワードや確認の入力なしで入れるよう（鍵認証、ssh-agent、~/.ssh/config）設定してください。")
+	}
+	return store.EnvCheck{Name: name, Status: checkOK, Detail: "接続できました。"}
+}
+
+func h2(target string) host { return host{distro: llm.SSHTarget(target)} }

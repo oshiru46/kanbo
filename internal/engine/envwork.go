@@ -32,7 +32,7 @@ type envIn struct {
 }
 
 func (e *Engine) hostWorks(env store.Environment) bool {
-	return e.Coder != nil && env.Enabled && env.Kind != store.EnvRemote && env.HostWork
+	return e.Coder != nil && env.Enabled && env.HostWork
 }
 
 // environmentsIn lists the enabled environments for the secretary.
@@ -199,8 +199,6 @@ func (e *Engine) hostTarget(ctx context.Context, st store.Step) (t runTarget, wh
 		return t, "実行環境が見つかりません"
 	case !env.Enabled:
 		return t, "実行環境「" + env.Name + "」は無効になっています"
-	case env.Kind == store.EnvRemote:
-		return t, "実行環境「" + env.Name + "」（リモート）での実行にはまだ対応していません"
 	case !env.HostWork:
 		return t, "実行環境「" + env.Name + "」は、リポジトリのない作業を実行する設定になっていません（実行環境の設定でオンにできます）"
 	}
