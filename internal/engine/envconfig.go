@@ -76,7 +76,7 @@ var settingSwitches = []struct {
 	{"allow_shell", "コマンドの実行を許可する", func(e *store.Environment) *bool { return &e.AllowShell }},
 	{"auto_run", "承認なしで実行する", func(e *store.Environment) *bool { return &e.AutoRun }},
 	{"auto_ops", "頼まれた操作を承認なしで実行する", func(e *store.Environment) *bool { return &e.AutoOps }},
-	{"manual_merge", "変更を自動で取り込まない", func(e *store.Environment) *bool { return &e.ManualMerge }},
+	{"manual_merge", "変更を自動でマージしない", func(e *store.Environment) *bool { return &e.ManualMerge }},
 	{"host_work", "リポジトリのない作業を実行する", func(e *store.Environment) *bool { return &e.HostWork }},
 	{"herdr", "herdr で実行する", func(e *store.Environment) *bool { return &e.Herdr }},
 	{"allow_web", "Web の検索と閲覧を許可する", func(e *store.Environment) *bool { return &e.AllowWeb }},
@@ -164,9 +164,9 @@ next:
 			err = list(c, "push してよいリポジトリ", &env.PushRepos, key == "push_repos_add")
 		case "release_push_repos_add", "release_push_repos_remove":
 			if key == "release_push_repos_add" && hasPath(env, env.PushRepos, strings.TrimSpace(c.Value)) < 0 {
-				return env, nil, errors.New("取り込み後に push するリポジトリは、先に「push してよいリポジトリ」に入れてください：" + strings.TrimSpace(c.Value))
+				return env, nil, errors.New("マージ後に push するリポジトリは、先に「push してよいリポジトリ」に入れてください：" + strings.TrimSpace(c.Value))
 			}
-			err = list(c, "取り込み後に push するリポジトリ", &env.ReleasePushRepos, key == "release_push_repos_add")
+			err = list(c, "マージ後に push するリポジトリ", &env.ReleasePushRepos, key == "release_push_repos_add")
 		case "guide_repos_add", "guide_repos_remove":
 			err = list(c, "決まりごとのファイルを読むリポジトリ", &env.GuideRepos, key == "guide_repos_add")
 		case "step_minutes":
@@ -183,7 +183,7 @@ next:
 		case "after_merge_add", "after_merge_remove":
 			repo, command := strings.TrimSpace(c.Repo), strings.TrimSpace(c.Value)
 			if repo == "" || command == "" {
-				return env, nil, errors.New("取り込み後に実行するコマンドには、リポジトリとコマンドの両方が要ります")
+				return env, nil, errors.New("マージ後に実行するコマンドには、リポジトリとコマンドの両方が要ります")
 			}
 			at := -1
 			for i, m := range env.AfterMerge {
@@ -194,15 +194,15 @@ next:
 			switch {
 			case key == "after_merge_add" && at < 0:
 				env.AfterMerge = append(env.AfterMerge, store.MergeCommand{Repo: repo, Command: command})
-				lines = append(lines, "取り込み後に実行するコマンド：「"+repo+"」で `"+command+"` を追加")
+				lines = append(lines, "マージ後に実行するコマンド：「"+repo+"」で `"+command+"` を追加")
 			case key == "after_merge_remove" && at >= 0:
 				env.AfterMerge = append(env.AfterMerge[:at], env.AfterMerge[at+1:]...)
-				lines = append(lines, "取り込み後に実行するコマンド：「"+repo+"」の `"+command+"` を外す")
+				lines = append(lines, "マージ後に実行するコマンド：「"+repo+"」の `"+command+"` を外す")
 			}
 		case "before_merge_add", "before_merge_remove":
 			repo, command := strings.TrimSpace(c.Repo), strings.TrimSpace(c.Value)
 			if repo == "" || command == "" {
-				return env, nil, errors.New("取り込み前に実行するコマンドには、リポジトリとコマンドの両方が要ります")
+				return env, nil, errors.New("マージ前に実行するコマンドには、リポジトリとコマンドの両方が要ります")
 			}
 			at := -1
 			for i, m := range env.BeforeMerge {
@@ -213,10 +213,10 @@ next:
 			switch {
 			case key == "before_merge_add" && at < 0:
 				env.BeforeMerge = append(env.BeforeMerge, store.MergeCommand{Repo: repo, Command: command})
-				lines = append(lines, "取り込み前に実行するコマンド：「"+repo+"」で `"+command+"` を追加")
+				lines = append(lines, "マージ前に実行するコマンド：「"+repo+"」で `"+command+"` を追加")
 			case key == "before_merge_remove" && at >= 0:
 				env.BeforeMerge = append(env.BeforeMerge[:at], env.BeforeMerge[at+1:]...)
-				lines = append(lines, "取り込み前に実行するコマンド：「"+repo+"」の `"+command+"` を外す")
+				lines = append(lines, "マージ前に実行するコマンド：「"+repo+"」の `"+command+"` を外す")
 			}
 		default:
 			err = errors.New("変えられない設定です：" + key)

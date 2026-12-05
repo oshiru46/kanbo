@@ -331,7 +331,7 @@ func (e *Engine) step(ctx context.Context, stepID string) error {
 			return err
 		}
 		if landed != "" {
-			inputs = append(inputs, stepResult{"変更の取り込み（Kanbo が行った結果）", store.StepDone, landed, ""})
+			inputs = append(inputs, stepResult{"変更のマージ（Kanbo が行った結果）", store.StepDone, landed, ""})
 		}
 		out, err := e.answer(ctx, d, inputs)
 		if err != nil {

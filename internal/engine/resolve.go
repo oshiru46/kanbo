@@ -29,10 +29,10 @@ func (e *Engine) Resolve(ctx context.Context, taskID string) error {
 		return err
 	}
 	if len(groups) == 0 {
-		return errors.New("取り込むブランチがありません")
+		return errors.New("マージするブランチがありません")
 	}
 	if len(groups) > 1 {
-		return errors.New("このタスクには取り込み待ちのブランチが複数あります。1つずつ、取り込むか捨てるかを決めてください")
+		return errors.New("このタスクにはマージ待ちのブランチが複数あります。1つずつ、マージするか捨てるかを決めてください")
 	}
 	g := groups[0]
 	switch {
@@ -66,7 +66,7 @@ func (e *Engine) Resolve(ctx context.Context, taskID string) error {
 	}
 	return e.Store.CreatePlan(ctx, root.ID, store.CategoryCoding, []store.PlanPart{{
 		Key: "resolve", Title: "衝突を解消する", Category: store.CategoryCoding, Action: store.ActionResolve,
-		Instructions: "作業用ブランチ " + g.branch + " の変更が、取り込み先のブランチの変更と衝突しました。Kanbo が取り込み先を作業用ブランチに合流させた状態にしてあります。入力の `merge_conflict` と、システムプロンプトの「衝突を解消する」に従って、衝突を解消してください。",
+		Instructions: "作業用ブランチ " + g.branch + " の変更が、マージ先のブランチの変更と衝突しました。Kanbo がマージ先を作業用ブランチに合流させた状態にしてあります。入力の `merge_conflict` と、システムプロンプトの「衝突を解消する」に従って、衝突を解消してください。",
 		Resource:     store.RepoResource(last.Repo), Repo: last.Repo,
 		Route: store.Route{EnvID: last.EnvID, Agent: last.Agent, Note: "このタスクの作業をした実行環境"},
 	}})
@@ -81,7 +81,7 @@ func startMerge(ctx context.Context, h host, root, wt, branch string) (base, bas
 		base, _ = h.git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
 	}
 	if base == "" || !hasBranch(ctx, h, root, base) {
-		return "", "", nil, errors.New("取り込み先のブランチが分かりません")
+		return "", "", nil, errors.New("マージ先のブランチが分かりません")
 	}
 	baseAt, _ = h.git(ctx, root, "rev-parse", "refs/heads/"+base)
 	out, err := h.gitAll(ctx, wt, "-c", "commit.gpgsign=false", "merge", "--no-verify", "--no-edit", base)

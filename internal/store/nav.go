@@ -37,7 +37,7 @@ type ProjectKind struct {
 // ProjectKinds lists the kinds a project can have, the first being the one the screen offers first.
 func ProjectKinds() []ProjectKind {
 	return []ProjectKind{
-		{KindDev, "開発", "実装タスクをブランチで進め、確認して取り込む",
+		{KindDev, "開発", "実装タスクをブランチで進め、確認してマージする",
 			[]string{TabOverview, TabBoard, TabProcessing, TabCandidates, TabSettings},
 			[]string{"needs", "tasks", "devActive", "branches", "failed", "candidates", "env", "due", "timeline", "decisions"}},
 		{KindCoord, "調整", "相手とのやり取り・日程・期限を管理する",

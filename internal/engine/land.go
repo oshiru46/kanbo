@@ -22,7 +22,7 @@ import (
 const baseKey = "kanbo-base"
 
 var (
-	errGone = errors.New("ブランチはもうありません（手作業で取り込んだか、削除されています）")
+	errGone = errors.New("ブランチはもうありません（手作業でマージしたか、削除されています）")
 	// One landing at a time: two merges into the same checkout must not overlap.
 	landMu sync.Mutex
 )
@@ -57,12 +57,12 @@ func merge(ctx context.Context, h host, root, branch string, manual bool) (into,
 	cur, _ := h.git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if base == "" {
 		if !manual || cur == "" {
-			return "", "", "", errors.New("取り込み先のブランチが分かりません")
+			return "", "", "", errors.New("マージ先のブランチが分かりません")
 		}
 		base = cur
 	}
 	if !hasBranch(ctx, h, root, base) {
-		return "", "", "", errors.New("取り込み先のブランチ " + base + " がもうありません")
+		return "", "", "", errors.New("マージ先のブランチ " + base + " がもうありません")
 	}
 	from, _ = h.git(ctx, root, "rev-parse", "refs/heads/"+base)
 	if cur != base {
@@ -72,7 +72,7 @@ func merge(ctx context.Context, h host, root, branch string, manual bool) (into,
 			if cur == "" {
 				at = "特定のコミット"
 			}
-			return "", "", "", errors.New("リポジトリは今 " + at + " を開いていて、取り込み先の " + base + " には別の変更が入っています。" + base + " に切り替えてから取り込んでください")
+			return "", "", "", errors.New("リポジトリは今 " + at + " を開いていて、マージ先の " + base + " には別の変更が入っています。" + base + " に切り替えてからマージしてください")
 		}
 	} else if err := mergeHere(ctx, h, root, branch); errors.Is(err, errLocalChanges) {
 		if err := mergeAroundLocalChanges(ctx, h, root, branch, from); err != nil {
@@ -91,9 +91,9 @@ func merge(ctx context.Context, h host, root, branch string, manual bool) (into,
 
 var (
 	// errLocalChanges: files the human changed without committing are in the way of the merge.
-	errLocalChanges = errors.New("リポジトリに、取り込む変更と重なる未コミットの変更があります")
+	errLocalChanges = errors.New("リポジトリに、マージする変更と重なる未コミットの変更があります")
 	// errUntracked: files git does not know yet are where the merge would put files of its own.
-	errUntracked = errors.New("リポジトリに、取り込む変更と同じ名前の未コミットのファイル（まだ git に入っていないもの）があります。そのファイルを移すか消してから取り込んでください")
+	errUntracked = errors.New("リポジトリに、マージする変更と同じ名前の未コミットのファイル（まだ git に入っていないもの）があります。そのファイルを移すか消してからマージしてください")
 )
 
 // mergeHere merges the branch into what is checked out. On failure the repository is as it was.
@@ -149,11 +149,11 @@ func mergeAroundLocalChanges(ctx context.Context, h host, root, branch, from str
 	// The changes do not fit on the merged files. Back to where it was: the merge undone, the changes as
 	// they were. The stash is still there, since a pop that fails keeps it.
 	files, _ := h.git(ctx, root, "diff", "--name-only", "--diff-filter=U")
-	why := "未コミットの変更が、取り込む変更と同じ箇所を変えています"
+	why := "未コミットの変更が、マージする変更と同じ箇所を変えています"
 	if files != "" {
 		why += "（" + strings.Join(strings.Fields(files), "、") + "）"
 	}
-	why += "。その変更を先にコミットするか元に戻してから、もう一度取り込んでください"
+	why += "。その変更を先にコミットするか元に戻してから、もう一度マージしてください"
 	if _, err := h.gitAll(ctx, root, "reset", "--hard", from); err != nil {
 		return errors.New(why + kept)
 	}
@@ -213,13 +213,13 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 		return err
 	}
 	if len(groups) == 0 && manual {
-		return errors.New("取り込むブランチがありません")
+		return errors.New("マージするブランチがありません")
 	}
 	var first error
 	for _, g := range groups {
 		if !manual {
 			if env, err := e.Store.GetEnvironment(ctx, g.envID); err == nil && env.ManualMerge {
-				if err := e.Store.SetLanding(ctx, taskID, g.ids, "", "実行環境「"+env.Name+"」は、自動では取り込まない設定です", ""); err != nil {
+				if err := e.Store.SetLanding(ctx, taskID, g.ids, "", "実行環境「"+env.Name+"」は、自動ではマージしない設定です", ""); err != nil {
 					return err
 				}
 				continue
@@ -251,7 +251,7 @@ func (e *Engine) landTask(ctx context.Context, taskID string, manual bool) error
 		}
 		switch {
 		case err == nil:
-			err = e.Store.SetLanding(ctx, taskID, g.ids, store.LandMerged, into+" に取り込みました"+e.afterMergeAndPush(ctx, g, into, to), "変更を取り込みました："+into+" ← "+g.branch)
+			err = e.Store.SetLanding(ctx, taskID, g.ids, store.LandMerged, into+" にマージました"+e.afterMergeAndPush(ctx, g, into, to), "変更をマージました："+into+" ← "+g.branch)
 		case errors.Is(err, errGone):
 			err = e.Store.SetLanding(ctx, taskID, g.ids, store.LandGone, errGone.Error(), "")
 		default:
@@ -287,14 +287,14 @@ func (e *Engine) afterMerge(ctx context.Context, g branchGroup, into string) str
 	}
 	// The command is about the files in the folder: they changed only if the branch is the one checked out.
 	if cur, _ := h.git(ctx, g.root, "symbolic-ref", "--quiet", "--short", "HEAD"); cur != into {
-		return "。取り込み後のコマンドは実行していません（リポジトリは別のブランチを開いています）"
+		return "。マージ後のコマンドは実行していません（リポジトリは別のブランチを開いています）"
 	}
 	output, code := h.runCommand(ctx, g.root, command, "KANBO_URL="+e.BaseURL)
 	if code != 0 {
 		slog.Warn("command after merge failed", "repo", g.root, "exit", code, "output", output)
-		return "。取り込み後のコマンド（" + command + "）は失敗しました（終了コード " + strconv.Itoa(code) + "）：" + lastLines(output, 8)
+		return "。マージ後のコマンド（" + command + "）は失敗しました（終了コード " + strconv.Itoa(code) + "）：" + lastLines(output, 8)
 	}
-	return "。取り込み後のコマンド（" + command + "）を実行しました"
+	return "。マージ後のコマンド（" + command + "）を実行しました"
 }
 
 // Land is the human asking for the task's finished work to be taken in.
@@ -342,7 +342,7 @@ func (e *Engine) landFinished(ctx context.Context, taskID string, steps []store.
 	if len(open) > 0 {
 		// A round that settles a conflict was asked for by the human, together with taking the work in:
 		// that holds also where the environment leaves taking in to the human.
-		failed, asked, why := false, false, "うまくいかなかったステップがあるため、自動では取り込んでいません"
+		failed, asked, why := false, false, "うまくいかなかったステップがあるため、自動ではマージしていません"
 		for _, st := range steps {
 			failed = failed || st.Kind == store.StepPart && st.State != store.StepDone
 			if asked = asked || st.Action == store.ActionResolve; st.Action == store.ActionResolve && st.State != store.StepDone {
@@ -374,7 +374,7 @@ func (e *Engine) landFinished(ctx context.Context, taskID string, steps []store.
 		seen[st.Branch+"\n"+st.LandNote] = true
 		line := "作業用ブランチ " + st.Branch + "：" + st.LandNote
 		if st.Landed == "" {
-			line += "。変更はブランチに残っています。ユーザーは Kanbo の画面で「取り込む」か「捨てる」を選べます"
+			line += "。変更はブランチに残っています。ユーザーは Kanbo の画面で「マージ」か「捨てる」を選べます"
 		}
 		lines = append(lines, line)
 	}
@@ -382,7 +382,7 @@ func (e *Engine) landFinished(ctx context.Context, taskID string, steps []store.
 }
 
 // checkFailed starts the note of a work branch that failed its check before merging.
-const checkFailed = "取り込み前の検査に失敗したため、取り込んでいません"
+const checkFailed = "マージ前の検査に失敗したため、マージしていません"
 
 // beforeMerge runs the environment's checks for this repository on a checkout of the work branch, before
 // it is taken in. It returns "" when the work may go in (no check, or all passed), else why not.
@@ -454,7 +454,7 @@ func revertMerge(ctx context.Context, h host, root string, m store.MergedRange) 
 		return errors.New("リポジトリに未コミットの変更があるため、取り消せません")
 	}
 	if _, err := h.git(ctx, root, "merge-base", "--is-ancestor", m.To, "HEAD"); err != nil {
-		return errors.New("取り込んだ変更が " + m.Into + " の履歴に見つかりません（履歴が書き換えられた可能性があります）")
+		return errors.New("マージした変更が " + m.Into + " の履歴に見つかりません（履歴が書き換えられた可能性があります）")
 	}
 	orig, err := h.git(ctx, root, "rev-parse", "HEAD")
 	if err != nil {
@@ -469,7 +469,7 @@ func revertMerge(ctx context.Context, h host, root string, m store.MergedRange) 
 	}
 	out, err := h.gitAll(ctx, root, append([]string{"-c", "commit.gpgsign=false"}, args...)...)
 	if err == nil {
-		out, err = h.gitAll(ctx, root, "-c", "commit.gpgsign=false", "commit", "--no-verify", "-q", "-m", "Revert "+m.Branch+"（Kanbo が取り込んだ変更の取り消し）")
+		out, err = h.gitAll(ctx, root, "-c", "commit.gpgsign=false", "commit", "--no-verify", "-q", "-m", "Revert "+m.Branch+"（Kanbo がマージした変更の取り消し）")
 	}
 	if err != nil {
 		conflicts, _ := h.git(ctx, root, "diff", "--name-only", "--diff-filter=U")
@@ -500,7 +500,7 @@ func (e *Engine) Revert(ctx context.Context, taskID string) error {
 		return err
 	}
 	if len(merged) == 0 {
-		return errors.New("取り消せる、取り込み済みの変更がありません")
+		return errors.New("取り消せる、マージ済みの変更がありません")
 	}
 	var first error
 	// Latest first: a later merge may build on an earlier one.
@@ -524,8 +524,8 @@ func (e *Engine) Revert(ctx context.Context, taskID string) error {
 			break
 		}
 		g := branchGroup{h, root, m.Branch, m.EnvID, m.StepIDs}
-		note := m.Into + " への取り込みを取り消しました" + e.afterMerge(ctx, g, m.Into)
-		if err := e.Store.SetLanding(ctx, taskID, m.StepIDs, store.LandReverted, note, "取り込んだ変更を取り消しました："+m.Into+" ← "+m.Branch); err != nil {
+		note := m.Into + " へのマージを取り消しました" + e.afterMerge(ctx, g, m.Into)
+		if err := e.Store.SetLanding(ctx, taskID, m.StepIDs, store.LandReverted, note, "マージした変更を取り消しました："+m.Into+" ← "+m.Branch); err != nil {
 			return err
 		}
 	}
@@ -543,13 +543,13 @@ func (e *Engine) afterMergeAndPush(ctx context.Context, g branchGroup, into, to 
 		return note
 	}
 	if strings.Contains(note, "は失敗しました（終了コード") {
-		return note + "。取り込み後のコマンドが失敗したため、" + into + " は push していません"
+		return note + "。マージ後のコマンドが失敗したため、" + into + " は push していません"
 	}
 	pctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if _, err := g.h.git(pctx, g.root, "push", "origin", "refs/heads/"+into+":refs/heads/"+into); err != nil {
 		slog.Warn("push after merge failed", "repo", g.root, "branch", into, "err", err)
-		return note + "。" + into + " の push はできませんでした（" + err.Error() + "）。取り込みはそのままです。手作業で push してください"
+		return note + "。" + into + " の push はできませんでした（" + err.Error() + "）。マージはそのままです。手作業で push してください"
 	}
 	return note + "。" + into + " を origin に push しました"
 }

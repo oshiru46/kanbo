@@ -1,6 +1,6 @@
 # Puts the checked-out source into service: checks it, builds it and hands the swap and the restart to a
 # small process of its own. Kanbo runs this after it merged work into this repository, when an environment
-# lists it under "取り込んだ後に実行するコマンド":
+# lists it under "マージした後に実行するコマンド":
 #
 #   D:\workspace\kanbo => powershell -NoProfile -ExecutionPolicy Bypass -File scripts\redeploy.ps1
 #

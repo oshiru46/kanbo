@@ -231,12 +231,12 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 			return fail(err.Error())
 		}
 		if len(files) == 0 {
-			say("取り込み先の " + base + " を合流させました。衝突はありませんでした")
-			_, err := e.Store.FinishStep(bg, st.ID, store.StepDone, "取り込み先の "+base+" を作業用ブランチ "+branch+" に合流させました。衝突はなく、解消するものはありませんでした。", "")
+			say("マージ先の " + base + " を合流させました。衝突はありませんでした")
+			_, err := e.Store.FinishStep(bg, st.ID, store.StepDone, "マージ先の "+base+" を作業用ブランチ "+branch+" に合流させました。衝突はなく、解消するものはありませんでした。", "")
 			return err
 		}
 		conflict, mergedAt = &mergeConflict{base, files}, baseAt
-		say("取り込み先の " + base + " を合流させました。衝突しているファイル：" + strings.Join(files, "、"))
+		say("マージ先の " + base + " を合流させました。衝突しているファイル：" + strings.Join(files, "、"))
 	}
 
 	if ops, err = e.runOps(ctx, h, wt, ops, say); err != nil {
