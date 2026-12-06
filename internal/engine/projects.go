@@ -29,11 +29,32 @@ type candidateIn struct {
 }
 
 type projectIn struct {
-	Name        string        `json:"name"`
-	Description string        `json:"description"`
-	Repo        string        `json:"repo"`
-	Environment string        `json:"environment"`
-	Candidates  []candidateIn `json:"candidates"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Repo        string `json:"repo"`
+	Environment string `json:"environment"`
+	// Repositories are the project's repositories, when it has more than one (Repo and Environment are
+	// those of the first).
+	Repositories []repoIn      `json:"repositories,omitempty"`
+	Candidates   []candidateIn `json:"candidates"`
+}
+
+// repoIn is one repository of a project as the secretary is shown it.
+type repoIn struct {
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	Environment string `json:"environment"`
+	Description string `json:"description"`
+}
+
+// envName is the name of the environment of that id, or "".
+func envName(envs []store.Environment, id string) string {
+	for _, env := range envs {
+		if id != "" && env.ID == id {
+			return env.Name
+		}
+	}
+	return ""
 }
 
 type candidateOut struct {
@@ -48,10 +69,10 @@ const candidatesSchema = `{"type":"array","items":{"type":"object","properties":
 func projectsIn(projects []store.Project, envs []store.Environment) []projectIn {
 	out := []projectIn{}
 	for _, p := range projects {
-		in := projectIn{Name: p.Name, Description: p.Description, Repo: p.Repo, Candidates: []candidateIn{}}
-		for _, env := range envs {
-			if env.ID == p.EnvID {
-				in.Environment = env.Name
+		in := projectIn{Name: p.Name, Description: p.Description, Repo: p.Repo, Environment: envName(envs, p.EnvID), Candidates: []candidateIn{}}
+		if len(p.Repos) > 1 {
+			for _, r := range p.Repos {
+				in.Repositories = append(in.Repositories, repoIn{Name: r.Name, Path: r.Path, Environment: envName(envs, r.EnvID), Description: truncate(r.Description, maxCandidateShown)})
 			}
 		}
 		for _, c := range p.Candidates {
@@ -112,8 +133,8 @@ func (e *Engine) applyProject(ctx context.Context, d store.TaskDetail, out workA
 	}
 }
 
-// pickRoute decides where a coding step runs. A project that names an environment sends the steps working
-// in its repository there; everything else goes by the rules.
+// pickRoute decides where a coding step runs. A repository of a project that names an environment sends the
+// steps working in it there; everything else goes by the rules.
 func (e *Engine) pickRoute(ctx context.Context, envs []store.Environment, rules []store.Rule, text, repo string) store.Route {
 	if repo = strings.TrimSpace(repo); repo != "" {
 		projects, err := e.Store.ListProjects(ctx)
@@ -121,12 +142,22 @@ func (e *Engine) pickRoute(ctx context.Context, envs []store.Environment, rules 
 			slog.Warn("projects", "err", err)
 		}
 		for _, p := range projects {
-			if p.EnvID == "" || p.Repo == "" || !store.Under(repo, p.Repo) {
-				continue
+			repos := p.Repos
+			if len(repos) == 0 && p.Repo != "" {
+				repos = []store.Repo{{Path: p.Repo, EnvID: p.EnvID}}
 			}
-			for _, env := range envs {
-				if env.ID == p.EnvID && env.Enabled {
-					return store.Route{EnvID: env.ID, Note: "プロジェクト「" + p.Name + "」の実行環境"}
+			for _, r := range repos {
+				if r.EnvID == "" || !store.Under(repo, r.Path) {
+					continue
+				}
+				for _, env := range envs {
+					if env.ID == r.EnvID && env.Enabled {
+						note := "プロジェクト「" + p.Name + "」の実行環境"
+						if len(repos) > 1 {
+							note = "プロジェクト「" + p.Name + "」のリポジトリ「" + r.Name + "」の実行環境"
+						}
+						return store.Route{EnvID: env.ID, Note: note}
+					}
 				}
 			}
 		}

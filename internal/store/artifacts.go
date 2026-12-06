@@ -68,6 +68,9 @@ type Artifact struct {
 	// TaskID is the task the artifact was made in; empty when it was registered without one.
 	TaskID    string `json:"task_id"`
 	TaskTitle string `json:"task_title"`
+	// RepoID is the repository of the project the artifact is about: the one named when it was registered,
+	// or else that of its task. Empty = the project as a whole.
+	RepoID string `json:"repo_id"`
 	// Size is that of the page and its files together; Files are the names of the files that go with the page.
 	Size      int      `json:"size"`
 	Files     []string `json:"files"`
@@ -81,7 +84,7 @@ type ArtifactFile struct {
 	Data []byte
 }
 
-const artifactQuery = `SELECT a.id, a.project_id, a.title, a.task_id, COALESCE((SELECT t.title FROM tasks t WHERE t.id=a.task_id), ''), a.size, a.created_at, a.updated_at FROM artifacts a`
+const artifactQuery = `SELECT a.id, a.project_id, a.title, a.task_id, COALESCE((SELECT t.title FROM tasks t WHERE t.id=a.task_id), ''), a.repo_id, a.size, a.created_at, a.updated_at FROM artifacts a`
 
 func listArtifacts(ctx context.Context, q querier, where string, args ...any) ([]Artifact, error) {
 	rows, err := q.QueryContext(ctx, artifactQuery+` WHERE `+where+` ORDER BY a.updated_at DESC, a.rowid DESC`, args...)
@@ -91,7 +94,7 @@ func listArtifacts(ctx context.Context, q querier, where string, args ...any) ([
 	out := []Artifact{}
 	for rows.Next() {
 		a := Artifact{Files: []string{}}
-		if err := rows.Scan(&a.ID, &a.ProjectID, &a.Title, &a.TaskID, &a.TaskTitle, &a.Size, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.ProjectID, &a.Title, &a.TaskID, &a.TaskTitle, &a.RepoID, &a.Size, &a.CreatedAt, &a.UpdatedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -114,6 +117,12 @@ func listArtifacts(ctx context.Context, q querier, where string, args ...any) ([
 // ListArtifacts returns a project's artifacts, the most recently registered first.
 func (s *Store) ListArtifacts(ctx context.Context, projectID string) ([]Artifact, error) {
 	return listArtifacts(ctx, s.db, `a.project_id=?`, projectID)
+}
+
+// ListRepoArtifacts is ListArtifacts narrowed to one repository by f.
+func (s *Store) ListRepoArtifacts(ctx context.Context, projectID string, f RepoFilter) ([]Artifact, error) {
+	cond, args := f.where("a.repo_id")
+	return listArtifacts(ctx, s.db, `a.project_id=?`+cond, append([]any{projectID}, args...)...)
 }
 
 // taskArtifacts returns the artifacts made in a task.
@@ -147,7 +156,14 @@ func (s *Store) ArtifactContent(ctx context.Context, id, name string) (data []by
 // the project already has is replaced, files and all (created false). taskID, when set, is the task it was
 // made in.
 func (s *Store) SaveArtifact(ctx context.Context, project, title, taskID string, html []byte, files []ArtifactFile) (a Artifact, created bool, err error) {
-	project, title, taskID = strings.TrimSpace(project), strings.TrimSpace(title), strings.TrimSpace(taskID)
+	return s.SaveRepoArtifact(ctx, project, "", title, taskID, html, files)
+}
+
+// SaveRepoArtifact is SaveArtifact for one repository of the project, named by its id or its name. Without
+// one the artifact is of its task's repository (when that is of the project), or else of the project as a
+// whole; registered again without one, it keeps the repository it had.
+func (s *Store) SaveRepoArtifact(ctx context.Context, project, repo, title, taskID string, html []byte, files []ArtifactFile) (a Artifact, created bool, err error) {
+	project, title, taskID, repo = strings.TrimSpace(project), strings.TrimSpace(title), strings.TrimSpace(taskID), strings.TrimSpace(repo)
 	total := len(html)
 	switch {
 	case project == "":
@@ -189,12 +205,24 @@ func (s *Store) SaveArtifact(ctx context.Context, project, title, taskID string,
 		} else if err != nil {
 			return err
 		}
-		if taskID != "" {
-			var n int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE id=?`, taskID).Scan(&n); err != nil {
+		repoID := ""
+		if repo != "" {
+			err := tx.QueryRowContext(ctx, `SELECT id FROM project_repos WHERE project_id=?1 AND (id=?2 OR name=?2 COLLATE NOCASE) ORDER BY id=?2 DESC LIMIT 1`, projectID, repo).Scan(&repoID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: プロジェクトにリポジトリ %q がありません", ErrBadInput, repo)
+			} else if err != nil {
 				return err
-			} else if n == 0 {
+			}
+		}
+		if taskID != "" {
+			var taskRepo string
+			if err := tx.QueryRowContext(ctx, `SELECT repo_id FROM tasks WHERE id=?`, taskID).Scan(&taskRepo); errors.Is(err, sql.ErrNoRows) {
 				return fmt.Errorf("%w: タスク %q が見つかりません", ErrBadInput, taskID)
+			} else if err != nil {
+				return err
+			}
+			if repoID == "" && checkRepo(ctx, tx, projectID, taskRepo) == nil {
+				repoID = taskRepo
 			}
 		}
 		now := nowMS()
@@ -207,14 +235,14 @@ func (s *Store) SaveArtifact(ctx context.Context, project, title, taskID string,
 				return fmt.Errorf("%w: このプロジェクトの成果物は%d件までです。要らないものを画面で削除してください", ErrBadInput, MaxArtifacts)
 			}
 			id, created = newID("art"), true
-			if _, err := tx.ExecContext(ctx, `INSERT INTO artifacts(id,project_id,title,task_id,size,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, id, projectID, title, taskID, total, now, now); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO artifacts(id,project_id,title,task_id,size,created_at,updated_at,repo_id) VALUES(?,?,?,?,?,?,?,?)`, id, projectID, title, taskID, total, now, now, repoID); err != nil {
 				return err
 			}
 		case err != nil:
 			return err
 		default:
 			// Registered again without a task: it stays the doing of the task it came from.
-			if _, err := tx.ExecContext(ctx, `UPDATE artifacts SET title=?, task_id=COALESCE(NULLIF(?,''),task_id), size=?, updated_at=? WHERE id=?`, title, taskID, total, now, id); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE artifacts SET title=?, task_id=COALESCE(NULLIF(?,''),task_id), repo_id=COALESCE(NULLIF(?,''),repo_id), size=?, updated_at=? WHERE id=?`, title, taskID, repoID, total, now, id); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM artifact_files WHERE artifact_id=?`, id); err != nil {

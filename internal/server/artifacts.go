@@ -35,6 +35,8 @@ func (s *Server) saveArtifact(w http.ResponseWriter, r *http.Request) {
 		Title   string `json:"title"`
 		HTML    string `json:"html"`
 		TaskID  string `json:"task_id"`
+		// Repo is the repository of the project (its id or name) the page is about; empty = that of the task, or none.
+		Repo string `json:"repo"`
 		// Files go with the page (css, js, pictures): a relative path each, and the content in base64.
 		Files []struct {
 			Path string `json:"path"`
@@ -62,7 +64,7 @@ func (s *Server) saveArtifact(w http.ResponseWriter, r *http.Request) {
 		}
 		files = append(files, store.ArtifactFile{Path: f.Path, Data: data})
 	}
-	a, created, err := s.Store.SaveArtifact(r.Context(), in.Project, in.Title, in.TaskID, []byte(in.HTML), files)
+	a, created, err := s.Store.SaveRepoArtifact(r.Context(), in.Project, in.Repo, in.Title, in.TaskID, []byte(in.HTML), files)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -119,7 +121,7 @@ func (s *Server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, store.ErrNotFound)
 		return
 	}
-	as, err := s.Store.ListArtifacts(r.Context(), id)
+	as, err := s.Store.ListRepoArtifacts(r.Context(), id, repoFilter(r))
 	if err != nil {
 		writeErr(w, err)
 		return

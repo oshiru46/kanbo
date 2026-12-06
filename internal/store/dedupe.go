@@ -13,7 +13,7 @@ import (
 
 // taskSources returns the messages a task was made from, oldest first.
 func taskSources(ctx context.Context, q querier, taskID string) ([]Event, error) {
-	rows, err := q.QueryContext(ctx, `SELECT e.id,e.channel,e.sender,e.body,e.state,e.reason,e.task_id,e.received_at,e.agent
+	rows, err := q.QueryContext(ctx, `SELECT e.id,e.channel,e.sender,e.body,e.state,e.reason,e.task_id,e.received_at,e.agent,e.repo_id
 		FROM events e JOIN task_sources ts ON ts.event_id=e.id WHERE ts.task_id=? ORDER BY e.received_at, e.id`, taskID)
 	if err != nil {
 		return nil, err
