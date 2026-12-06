@@ -69,6 +69,8 @@ type Engine struct {
 	Notify func(title, body string)
 	// BaseURL is where this Kanbo is reached; commands run after a merge get it as KANBO_URL.
 	BaseURL string
+	// Signer, when set, signs the commits Kanbo makes on this machine with a key of Kanbo's own.
+	Signer CommitSigner
 
 	wake chan struct{}
 	// draining: no new job is started (those running go on), so that a restart waiting for idleness gets

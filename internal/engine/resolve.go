@@ -84,7 +84,7 @@ func startMerge(ctx context.Context, h host, root, wt, branch string) (base, bas
 		return "", "", nil, errors.New("マージ先のブランチが分かりません")
 	}
 	baseAt, _ = h.git(ctx, root, "rev-parse", "refs/heads/"+base)
-	out, err := h.gitAll(ctx, wt, "merge", "--no-verify", "--no-edit", base)
+	out, err := h.gitAllSigned(ctx, wt, "merge "+base+" into "+branch, "merge", "--no-verify", "--no-edit", base)
 	if err == nil {
 		return base, baseAt, nil, nil
 	}

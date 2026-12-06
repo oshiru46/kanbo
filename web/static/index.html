@@ -138,7 +138,7 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
   <span class="pill" id="conn">接続中…</span>
   <div class="brand"><span>✳</span> Kanbo <small id="ver" title="この画面の Kanbo の版"></small></div>
 </header>
-<div id="setTabs" class="tabs" hidden><button data-settab="agent">エージェント</button><button data-settab="envs">実行環境</button><button data-settab="memory">覚えていること</button></div>
+<div id="setTabs" class="tabs" hidden><button data-settab="agent">エージェント</button><button data-settab="envs">実行環境</button><button data-settab="memory">覚えていること</button><button data-settab="vault">鍵と認証情報</button></div>
 <section id="settings" class="settings" hidden>
   <div>
     <h2>エージェントの状態</h2>
@@ -209,6 +209,26 @@ code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(
       <p class="muted">あなたの発言から秘書が覚えた事実と、あなたが書き込んだ事実です。秘書はこれを前提にして、同じことを聞き直さずに進めます。間違っていたら直すか削除してください。あなたが書いた・直した項目を、秘書が書き換えることはありません。</p>
       <form id="memoryForm" class="row" style="margin-bottom:12px"><input type="text" id="memoryText" maxlength="200" placeholder="覚えておいてほしいこと（例：確定申告は毎年している）" style="flex:1;width:auto" aria-label="覚えておいてほしいこと"><button class="primary" type="submit">追加</button></form>
       <div id="memoryList"></div>
+    </div>
+  </div>
+</section>
+<section id="vault" hidden>
+  <div class="envbody" style="grid-template-columns:minmax(0,760px)">
+    <div>
+      <h2>鍵と認証情報</h2>
+      <p class="muted">Kanbo があなたの代わりに使う鍵です。鍵はこの PC の TPM の中で作られ、取り出せません。Kanbo は鍵を誰にも渡さず、頼まれた署名を自分で行い、使った記録を残します。いま扱えるのは、Kanbo のコミットに署名する鍵です。</p>
+      <p id="vaultUnavailable" class="muted" hidden></p>
+      <label class="field">Kanbo のコミットに署名する鍵 <select id="vaultSigning" aria-label="Kanbo のコミットに署名する鍵"></select></label>
+      <p class="muted" id="vaultSigningNote"></p>
+      <div id="vaultList"></div>
+      <form id="vaultForm" class="row" style="margin:12px 0"><input type="text" id="vaultName" maxlength="60" placeholder="新しい鍵の名前（例：Kanbo のコミット）" style="flex:1;width:auto" aria-label="新しい鍵の名前"><button class="primary" type="submit">署名鍵を作る（TPM・P-384）</button></form>
+      <details>
+        <summary>署名を「検証済み」にするには</summary>
+        <p class="muted">GitHub では、鍵の「公開鍵」を Settings → SSH and GPG keys → New SSH key で、Key type を <b>Signing Key</b> にして登録します。登録したアカウントのメールアドレスでコミットしていれば、Kanbo のコミットに Verified が付きます。</p>
+        <p class="muted">手元の git で確かめるには、リポジトリの allowed signers ファイル（<code>gpg.ssh.allowedSignersFile</code>）に「メールアドレス 公開鍵」の1行を足します。</p>
+      </details>
+      <h2 style="margin-top:16px">使った記録</h2>
+      <div id="vaultUses"></div>
     </div>
   </div>
 </section>
@@ -734,13 +754,14 @@ function showView(next, arg) {
   $('#settings').hidden = !(view === 'settings' && setTab === 'agent');
   $('#envs').hidden = !(view === 'settings' && setTab === 'envs');
   $('#memory').hidden = !(view === 'settings' && setTab === 'memory');
+  $('#vault').hidden = !(view === 'settings' && setTab === 'vault');
   for (const b of $('#setTabs').children) b.classList.toggle('on', b.dataset.settab === setTab);
   history.replaceState(null, '', view === 'tasks' ? '#' + encodeURIComponent(selected || (taskFilter === 'all' ? '' : taskFilter)) : view === 'graph' ? '#graph' : view === 'settings' ? '#settings/' + setTab : '#project/' + encodeURIComponent(curProject));
   setWhere();
   renderRail();
   if (view === 'tasks') renderLists();
   if (view === 'project' && curProject !== 'new') loadChat(curProject).catch(showError);
-  (view === 'settings' ? (setTab === 'envs' ? loadEnvs() : setTab === 'memory' ? loadMemory() : loadMeta()) : view === 'project' ? loadProjects() : refresh()).catch(showError);
+  (view === 'settings' ? (setTab === 'envs' ? loadEnvs() : setTab === 'memory' ? loadMemory() : setTab === 'vault' ? loadVault() : loadMeta()) : view === 'project' ? loadProjects() : refresh()).catch(showError);
 }
 $('#setTabs').addEventListener('click', e => { const b = e.target.closest('[data-settab]'); if (b) showView('settings', b.dataset.settab); });
 // The inbox, what needs the user and all tasks are one screen: tabs choose which of them it shows.
@@ -780,6 +801,57 @@ $('#memoryForm').addEventListener('submit', e => {
   if (!text) return;
   showError(null);
   api('POST', '/api/memories', { text }).then(() => { $('#memoryText').value = ''; return loadMemory(); }).catch(showError);
+});
+
+// ---- the vault: the keys Kanbo keeps, which one signs its commits, and what they were used for ----
+const CRED_KIND = { 'signing-key': '署名鍵（P-384）' }, CRED_BACKEND = { tpm: 'この PC の TPM' }, CRED_PURPOSE = { commit: 'コミットに署名' };
+async function loadVault() {
+  const v = await api('GET', '/api/vault');
+  $('#vaultUnavailable').hidden = !v.unavailable;
+  $('#vaultUnavailable').textContent = v.unavailable ? 'この PC では鍵を作れません：' + v.unavailable : '';
+  $('#vaultForm').querySelector('button').disabled = !!v.unavailable;
+  const keys = v.credentials.filter(c => c.kind === 'signing-key');
+  $('#vaultSigning').innerHTML = `<option value="">Kanbo の鍵では署名しない（リポジトリの git の設定に従う）</option>` +
+    keys.map(c => `<option value="${esc(c.id)}" ${c.problem ? 'disabled' : ''}>${esc(c.name)}</option>`).join('');
+  $('#vaultSigning').value = v.commit_signing;
+  $('#vaultSigningNote').textContent = v.commit_signing
+    ? 'この PC で動くステップのコミットと、Kanbo が行うマージに、この鍵で署名します。WSL やリモートの環境でのコミットは、その中の git の設定に従います。'
+    : keys.length ? '鍵を選ぶと、この PC で Kanbo が作るコミットに、その鍵で署名します。' : '下で鍵を作ると、ここで選べます。';
+  $('#vaultList').innerHTML = v.credentials.map(c => `
+    <div class="item envcard" data-credential="${esc(c.id)}" data-credential-name="${esc(c.name)}">
+      <div class="row"><b>${esc(c.name)}</b>${c.id === v.commit_signing ? '<span class="pill">コミットの署名に使用中</span>' : ''}<div class="spacer"></div><small>${esc(CRED_KIND[c.kind] || c.kind)} · ${esc(CRED_BACKEND[c.backend] || c.backend)}</small></div>
+      ${c.problem ? `<small class="body">使えません：${esc(c.problem)}</small>` : ''}
+      <label class="field" style="margin:6px 0 0">公開鍵 <textarea readonly data-credential-public rows="3" style="min-height:60px;font-family:monospace;font-size:12px" aria-label="公開鍵">${esc(c.public)}</textarea></label>
+      <div class="row"><small>${esc(c.fingerprint)} · 作成 ${time(c.created_at)} · ${c.uses ? `${c.uses} 回使用（最後は ${time(c.last_used_at)}）` : 'まだ使っていません'}</small>
+        <div class="spacer"></div><button data-credential-copy>公開鍵をコピー</button><button data-credential-delete>削除</button></div>
+    </div>`).join('') || '<div class="empty">まだ鍵はありません。</div>';
+  $('#vaultUses').innerHTML = v.uses.map(u => `
+    <div class="item"><div class="row"><small>${time(u.at)} · ${esc(u.credential_name)} · ${esc(CRED_PURPOSE[u.purpose] || u.purpose)}</small><div class="spacer"></div><small>${esc(u.ref)}</small></div>
+      <div>${esc(u.note)}</div></div>`).join('') || '<div class="empty">まだ使っていません。</div>';
+}
+$('#vaultForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const name = $('#vaultName').value.trim();
+  if (!name) return;
+  showError(null);
+  api('POST', '/api/vault/keys', { name }).then(() => { $('#vaultName').value = ''; return loadVault(); }).catch(showError);
+});
+$('#vaultSigning').addEventListener('change', e => {
+  showError(null);
+  api('PUT', '/api/vault/commit-signing', { id: e.target.value }).catch(showError).then(loadVault).catch(showError);
+});
+$('#vaultList').addEventListener('click', e => {
+  const card = e.target.closest('[data-credential]');
+  if (!card) return;
+  if (e.target.closest('[data-credential-copy]')) {
+    const text = card.querySelector('[data-credential-public]').value, b = e.target.closest('button');
+    return navigator.clipboard.writeText(text).then(() => { b.textContent = 'コピーしました'; }).catch(showError);
+  }
+  if (e.target.closest('[data-credential-delete]')) {
+    if (!confirm(`鍵「${card.dataset.credentialName}」を TPM から消します。元に戻せません。この鍵で署名したコミットをあとで検証するには、公開鍵を控えておく必要があります。`)) return;
+    showError(null);
+    return api('DELETE', '/api/vault/credentials/' + encodeURIComponent(card.dataset.credential), {}).then(loadVault).catch(showError);
+  }
 });
 
 
@@ -1513,7 +1585,7 @@ document.addEventListener('change', e => {
 async function refresh() {
   if (view !== 'project') loadProjects().catch(showError);   // the rail: projects, their order and badges
   if (view !== 'tasks') api('GET', '/api/state').then(st => { state = st; renderRail(); }).catch(() => {});
-  if (view === 'settings') return setTab === 'memory' ? loadMemoryUnlessEditing() : undefined;   // the rest is loaded on demand
+  if (view === 'settings') return setTab === 'memory' ? loadMemoryUnlessEditing() : setTab === 'vault' ? loadVault() : undefined;   // the rest is loaded on demand
   if (view === 'project') return loadProjectsUnlessEditing();
   if (view === 'graph') return loadGraph();
   const q = query;

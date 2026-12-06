@@ -20,6 +20,7 @@ import (
 	"kanbo/internal/llm"
 	"kanbo/internal/notify"
 	"kanbo/internal/store"
+	"kanbo/internal/vault"
 )
 
 // Hub fans out "something changed" pings to connected browsers. Clients refetch state on each ping.
@@ -86,6 +87,8 @@ type Server struct {
 	Port string
 	// Version is what this build calls itself; shown in the UI so the user can tell which one is running.
 	Version string
+	// Vault keeps the credentials Kanbo uses (the key its commits are signed with); nil where there is none.
+	Vault *vault.Vault
 }
 
 func (s *Server) Handler() http.Handler {
@@ -107,6 +110,7 @@ func (s *Server) Handler() http.Handler {
 	s.memoryRoutes(mux)
 	s.projectRoutes(mux)
 	s.artifactRoutes(mux)
+	s.vaultRoutes(mux)
 	mux.HandleFunc("POST /api/restart", s.restart)
 	mux.HandleFunc("GET /api/agents", s.agents)
 	mux.HandleFunc("PUT /api/settings", s.saveSettings)

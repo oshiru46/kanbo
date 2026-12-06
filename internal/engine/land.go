@@ -113,12 +113,17 @@ func mergeCommit(ctx context.Context, h host, root, from, branch string, sign bo
 		return "", errors.New("git merge-tree に失敗しました（" + lines[len(lines)-1] + "）")
 	}
 	tree := strings.TrimSpace(lines[0])
-	// commit-tree does not look at commit.gpgsign by itself: where the user has commits signed, so is this one.
 	args := []string{"commit-tree", tree, "-p", from, "-p", "refs/heads/" + branch, "-m", "Merge branch '" + branch + "'"}
-	if on, _ := h.git(ctx, root, "config", "--get", "--type=bool", "commit.gpgsign"); sign && on == "true" {
+	if !sign {
+		return h.git(ctx, root, args...)
+	}
+	// With a key of Kanbo's own, the merge is signed with it. Otherwise: commit-tree does not look at
+	// commit.gpgsign by itself, so where the user has commits signed, this one is asked to be.
+	sg := h.signing(ctx, "merge "+branch)
+	if on, _ := h.git(ctx, root, "config", "--get", "--type=bool", "commit.gpgsign"); sg.on() || on == "true" {
 		args = append(args, "-S")
 	}
-	return h.git(ctx, root, args...)
+	return h.gitWith(ctx, root, sg, args...)
 }
 
 // inTheWay says why git would not bring the folder that has the target branch checked out up to date, from
@@ -159,9 +164,9 @@ func (e *Engine) branchGroups(ctx context.Context, taskID string) ([]branchGroup
 	for _, st := range open {
 		// The repository is where the step's environment is. An environment that was removed since leaves
 		// this machine to look on.
-		h := host{}
+		h := host{signer: e.Signer}
 		if env, err := e.Store.GetEnvironment(ctx, st.EnvID); err == nil {
-			h = hostOf(env)
+			h = e.hostOf(env)
 		}
 		root, err := h.git(ctx, st.Repo, "rev-parse", "--show-toplevel")
 		if err != nil {
@@ -490,7 +495,7 @@ func revertMerge(ctx context.Context, h host, root string, m store.MergedRange) 
 	}
 	out, err := h.gitAll(ctx, dir, args...)
 	if err == nil {
-		out, err = h.gitAll(ctx, dir, "commit", "--no-verify", "-q", "-m", "Revert "+m.Branch+"（Kanbo がマージした変更の取り消し）")
+		out, err = h.gitAllSigned(ctx, dir, "revert "+m.Branch, "commit", "--no-verify", "-q", "-m", "Revert "+m.Branch+"（Kanbo がマージした変更の取り消し）")
 	}
 	if err != nil {
 		conflicts, _ := h.git(ctx, dir, "diff", "--name-only", "--diff-filter=U")
@@ -527,9 +532,9 @@ func (e *Engine) Revert(ctx context.Context, taskID string) error {
 	// Latest first: a later merge may build on an earlier one.
 	for i := len(merged) - 1; i >= 0; i-- {
 		m := merged[i]
-		h := host{}
+		h := host{signer: e.Signer}
 		if env, err := e.Store.GetEnvironment(ctx, m.EnvID); err == nil {
-			h = hostOf(env)
+			h = e.hostOf(env)
 		}
 		root, err := h.git(ctx, m.Repo, "rev-parse", "--show-toplevel")
 		if err != nil {

@@ -59,7 +59,7 @@ func (e *Engine) target(ctx context.Context, repo, envID, agent string) (t runTa
 	case !env.Enabled:
 		return t, "実行環境「" + env.Name + "」は無効になっています"
 	}
-	h := hostOf(env)
+	h := e.hostOf(env)
 	if !h.local() && !strings.HasPrefix(repo, "/") {
 		return t, "実行環境「" + env.Name + "」は WSL またはリモートなので、リポジトリの場所はその中のパス（/ で始まる）で指定します"
 	}
@@ -378,7 +378,7 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 			changed := "ファイルの変更はまだありませんでした。"
 			h.git(bg, wt, stage...)
 			if stat, _ := h.git(bg, wt, "diff", "--cached", "--stat"); stat != "" {
-				if _, err := h.git(bg, wt, "commit", "--no-verify", "-m", st.Title+"（途中）\n\nKanbo step "+st.ID); err != nil {
+				if _, err := h.gitSigned(bg, wt, st.ID, "commit", "--no-verify", "-m", st.Title+"（途中）\n\nKanbo step "+st.ID); err != nil {
 					keep = true
 					return fail("途中の変更をコミットできませんでした（" + err.Error() + "）。変更は " + kept() + " に残しています")
 				}
@@ -392,7 +392,8 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	}
 
 	// Commit whatever was changed, also when the agent says it did not reach the goal: nothing is lost.
-	// The commit is not signed and runs no hooks; both belong to the user taking the branch in.
+	// The commit runs no hooks. It is signed with Kanbo's own key where one is chosen (see host.gitSigned);
+	// otherwise it follows the repository's settings, like a commit of the user's.
 	note := "ファイルの変更はありませんでした。"
 	say("エージェントの作業が終わりました。変更を記録します")
 	if _, err := h.git(bg, wt, stage...); err != nil {
@@ -405,7 +406,7 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 		if resolving {
 			title = conflict.Into + " を合流し、衝突を解消"
 		}
-		if _, err := h.git(bg, wt, "commit", "--no-verify", "-m", title+"\n\nKanbo step "+st.ID); err != nil {
+		if _, err := h.gitSigned(bg, wt, st.ID, "commit", "--no-verify", "-m", title+"\n\nKanbo step "+st.ID); err != nil {
 			keep = true
 			return fail("変更をコミットできませんでした（" + err.Error() + "）。変更は " + kept() + " に残しています")
 		}
@@ -506,7 +507,7 @@ var stageAll = []string{"add", "-A", "--", ".", ":(exclude)" + scratchDir, ":(ex
 // say). That folder still has the work branch checked out, with the step's changes in it: while it is there,
 // no step can work on the branch again and it cannot be merged, so "やり直す" could only fail the same way.
 // Doing the work again is the human saying the cause is gone: the changes are committed now, as they would
-// have been then (with the user's own signing settings), and the folder goes. A folder that is not one of
+// have been then (signed as Kanbo's commits are now), and the folder goes. A folder that is not one of
 // Kanbo's (beside wt) is left alone. It returns why it could not, in words; "" when nothing stands in the way.
 func reclaimKept(ctx context.Context, h host, root, branch, wt string) string {
 	parent := path.Dir(wt)
@@ -531,7 +532,7 @@ func reclaimKept(ctx context.Context, h host, root, branch, wt string) string {
 		return "前回コミットできなかった変更（" + kept + "）を記録できませんでした（" + err.Error() + "）。変更はそのフォルダに残しています"
 	}
 	if staged, _ := h.git(ctx, kept, "diff", "--cached", "--name-only"); staged != "" {
-		if _, err := h.git(ctx, kept, "commit", "--no-verify", "-m", "前回コミットできなかった変更を記録"); err != nil {
+		if _, err := h.gitSigned(ctx, kept, "kept "+branch, "commit", "--no-verify", "-m", "前回コミットできなかった変更を記録"); err != nil {
 			return "前回コミットできなかった変更（" + kept + "）を、もう一度コミットしようとしましたが失敗しました（" + err.Error() + "）。変更はそのフォルダに残しています"
 		}
 	}

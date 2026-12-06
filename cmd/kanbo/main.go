@@ -21,6 +21,7 @@ import (
 	"kanbo/internal/notify"
 	"kanbo/internal/server"
 	"kanbo/internal/store"
+	"kanbo/internal/vault"
 	"kanbo/web"
 )
 
@@ -32,6 +33,10 @@ func main() {
 	// `kanbo artifact` hands a page to the Kanbo that is running; it is a client, not the server.
 	if len(os.Args) > 1 && os.Args[1] == "artifact" {
 		os.Exit(artifactMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
+	// `kanbo sign` is started by git to have a commit of Kanbo's signed by the Kanbo that is running.
+	if len(os.Args) > 1 && os.Args[1] == "sign" {
+		os.Exit(signMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
 
 	port := flag.String("port", "8787", "port to listen on (loopback only)")
@@ -165,6 +170,15 @@ func run(port, dbPath, triageAgent, workAgent, notice string) (restart bool, err
 	eng.Coder, eng.WorkRoot, eng.BaseURL = reg, filepath.Join(dataDir, "worktrees"), "http://127.0.0.1:"+port
 	eng.ShotsDir = filepath.Join(dataDir, "shots")
 	eng.Agents = reg.Status
+	// The vault signs the commits Kanbo makes, with a key of Kanbo's own once the user has made and chosen
+	// one. git reaches it through this same executable, started as `kanbo sign`.
+	var keys *vault.Vault
+	if exe, err := os.Executable(); err != nil {
+		slog.Warn("the vault is off: this executable's path is unknown", "err", err)
+	} else {
+		keys = vault.New(st, exe, eng.BaseURL)
+		eng.Signer = keys
+	}
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
@@ -221,7 +235,7 @@ func run(port, dbPath, triageAgent, workAgent, notice string) (restart bool, err
 	}
 	srv := &http.Server{
 		Handler: (&server.Server{Store: st, Hub: hub, Wake: eng.Wake, UI: web.FS(), Port: port, Version: buildVersion(), Branches: eng, EnvTester: eng, Chat: eng.ChatProject, Restart: askRestart,
-			Agents: reg, DefaultTriage: triageAgent, DefaultWork: workAgent, Categories: categories, Notifier: notifier, ShotsDir: eng.ShotsDir}).Handler(),
+			Agents: reg, DefaultTriage: triageAgent, DefaultWork: workAgent, Categories: categories, Notifier: notifier, ShotsDir: eng.ShotsDir, Vault: keys}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	slog.Info("kanbo started", "version", buildVersion(), "url", "http://127.0.0.1:"+port, "db", dbPath)

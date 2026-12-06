@@ -24,6 +24,23 @@ import (
 // the step touches the Windows side.
 type host struct {
 	distro string // empty: this machine
+	// signer, when set, has the commits Kanbo makes here signed with a key of Kanbo's own (see gitSigned).
+	signer CommitSigner
+}
+
+// CommitSigner has a git command sign the commit it creates with a key kept for Kanbo, instead of whatever
+// the repository's settings say (the user's own key, as a rule, which may need the user: 1Password asking).
+// GitSigning returns options to put before the git subcommand and environment variables for git, good for
+// one commit; both nil when no key is chosen. ref says what the commit is for.
+type CommitSigner interface {
+	GitSigning(ctx context.Context, ref string) (opts, env []string)
+}
+
+// hostOf is the host of an environment, with this Kanbo's signer where it can sign.
+func (e *Engine) hostOf(env store.Environment) host {
+	h := hostOf(env)
+	h.signer = e.Signer
+	return h
 }
 
 func hostOf(env store.Environment) host {
@@ -76,10 +93,42 @@ func (h host) output(ctx context.Context, name string, args ...string) (string, 
 	return strings.TrimSpace(string(b)), err
 }
 
+// signing is what makes one git command sign the commit it creates with Kanbo's key: options for git, and
+// environment variables. The zero value changes nothing.
+type signing struct{ opts, env []string }
+
+func (s signing) on() bool { return len(s.opts) > 0 }
+
+// signing asks for one commit's worth of signing. Only on this machine: the key is here, and so is the
+// program git would have to start (in a distribution or over SSH commits follow the settings there).
+func (h host) signing(ctx context.Context, ref string) signing {
+	if h.signer == nil || !h.local() {
+		return signing{}
+	}
+	opts, env := h.signer.GitSigning(ctx, ref)
+	return signing{opts, env}
+}
+
+// gitCmd prepares one git command in dir.
+func (h host) gitCmd(ctx context.Context, dir string, sg signing, env []string, args ...string) *exec.Cmd {
+	full := append([]string{"-C", dir, "-c", "core.quotepath=false"}, sg.opts...)
+	// Never wait for a password on a terminal nobody is looking at.
+	return h.command(ctx, "", append(append([]string{"GIT_TERMINAL_PROMPT=0"}, env...), sg.env...), "git", append(full, args...)...)
+}
+
 // git runs one git command in dir and returns its standard output.
 func (h host) git(ctx context.Context, dir string, args ...string) (string, error) {
-	// Never wait for a password on a terminal nobody is looking at.
-	cmd := h.command(ctx, "", []string{"GIT_TERMINAL_PROMPT=0"}, "git", append([]string{"-C", dir, "-c", "core.quotepath=false"}, args...)...)
+	return h.gitWith(ctx, dir, signing{}, args...)
+}
+
+// gitSigned is git for a command that creates a commit: where Kanbo has a key of its own, the commit is
+// signed with it. ref says what the commit is for (a step, a merge) and goes into the record of the key's uses.
+func (h host) gitSigned(ctx context.Context, dir, ref string, args ...string) (string, error) {
+	return h.gitWith(ctx, dir, h.signing(ctx, ref), args...)
+}
+
+func (h host) gitWith(ctx context.Context, dir string, sg signing, args ...string) (string, error) {
+	cmd := h.gitCmd(ctx, dir, sg, nil, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -97,7 +146,16 @@ func (h host) git(ctx context.Context, dir string, args ...string) (string, erro
 
 // gitAll runs one git command and returns everything it printed, which is where git explains a failed merge.
 func (h host) gitAll(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := h.command(ctx, "", []string{"GIT_TERMINAL_PROMPT=0", "LC_ALL=C"}, "git", append([]string{"-C", dir, "-c", "core.quotepath=false"}, args...)...)
+	return h.gitAllWith(ctx, dir, signing{}, args...)
+}
+
+// gitAllSigned is gitAll for a command that creates a commit (see gitSigned).
+func (h host) gitAllSigned(ctx context.Context, dir, ref string, args ...string) (string, error) {
+	return h.gitAllWith(ctx, dir, h.signing(ctx, ref), args...)
+}
+
+func (h host) gitAllWith(ctx context.Context, dir string, sg signing, args ...string) (string, error) {
+	cmd := h.gitCmd(ctx, dir, sg, []string{"LC_ALL=C"}, args...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
