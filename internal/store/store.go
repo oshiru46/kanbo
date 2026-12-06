@@ -301,6 +301,17 @@ CREATE TABLE IF NOT EXISTS artifact_files (
   data BLOB NOT NULL,
   PRIMARY KEY (artifact_id, path)
 );
+CREATE TABLE IF NOT EXISTS project_repos (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  path TEXT NOT NULL,
+  env_id TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS project_repos_project ON project_repos(project_id, position);
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(kind UNINDEXED, ref UNINDEXED, text);
 `
 
@@ -353,6 +364,14 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"projects", "kind", "TEXT NOT NULL DEFAULT 'other'"},
 	{"tasks", "action_kind", "TEXT NOT NULL DEFAULT ''"},
 	{"tasks", "action_buttons", "TEXT NOT NULL DEFAULT ''"},
+	// The repository of the project a thing belongs to (project_repos.id); empty = the project as a whole.
+	{"events", "repo_id", "TEXT NOT NULL DEFAULT ''"},
+	{"tasks", "repo_id", "TEXT NOT NULL DEFAULT ''"},
+	{"candidates", "repo_id", "TEXT NOT NULL DEFAULT ''"},
+	{"project_chat", "repo_id", "TEXT NOT NULL DEFAULT ''"},
+	{"artifacts", "repo_id", "TEXT NOT NULL DEFAULT ''"},
+	// Git settings of Kanbo's own for the repository, as JSON (see gitconfig.go).
+	{"project_repos", "git_config", "TEXT NOT NULL DEFAULT '[]'"},
 }
 
 func migrate(db *sql.DB) error {
@@ -383,7 +402,7 @@ func migrate(db *sql.DB) error {
 	} else if err != nil {
 		return err
 	}
-	return nil
+	return moveProjectRepos(db)
 }
 
 type Event struct {
@@ -399,6 +418,8 @@ type Event struct {
 	Agent string `json:"agent"`
 	// Images are the ids of the pictures attached to the message (see images.go).
 	Images []string `json:"images"`
+	// RepoID is the repository of a project the request was given in (see repos.go); empty = none.
+	RepoID string `json:"repo_id"`
 }
 
 // The channel and sender the server gives a message the user typed in as their own request.
@@ -443,8 +464,11 @@ type Task struct {
 	// sends its text to the secretary as an instruction.
 	ActionKind    string   `json:"action_kind"`
 	ActionButtons []string `json:"action_buttons"`
-	CreatedAt     int64    `json:"created_at"`
-	UpdatedAt     int64    `json:"updated_at"`
+	// RepoID is the repository of a project the task is about, from the request it came from; empty = the
+	// project as a whole, or no project.
+	RepoID    string `json:"repo_id"`
+	CreatedAt int64  `json:"created_at"`
+	UpdatedAt int64  `json:"updated_at"`
 }
 
 // What the human is asked to do once the secretary's work is over (Task.ActionKind). The screen decides the
@@ -572,11 +596,11 @@ func logActivity(ctx context.Context, q querier, typ, ref, text string, now int6
 
 // ---- events ----
 
-const eventCols = `id,channel,sender,body,state,reason,task_id,received_at,agent`
+const eventCols = `id,channel,sender,body,state,reason,task_id,received_at,agent,repo_id`
 
 func scanEvent(row interface{ Scan(...any) error }) (Event, error) {
 	var e Event
-	err := row.Scan(&e.ID, &e.Channel, &e.Sender, &e.Body, &e.State, &e.Reason, &e.TaskID, &e.ReceivedAt, &e.Agent)
+	err := row.Scan(&e.ID, &e.Channel, &e.Sender, &e.Body, &e.State, &e.Reason, &e.TaskID, &e.ReceivedAt, &e.Agent, &e.RepoID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, ErrNotFound
 	}
@@ -600,13 +624,24 @@ func (s *Store) GetEvent(ctx context.Context, id string) (Event, error) {
 // AddEvent stores an incoming message and queues its triage in one transaction.
 // A repeated id is not processed again; the existing event is returned with dup=true.
 func (s *Store) AddEvent(ctx context.Context, id, channel, sender, body, agent string) (ev Event, dup bool, err error) {
+	return s.addEvent(ctx, id, channel, sender, body, agent, "")
+}
+
+// AddRepoEvent is AddEvent for a request given in one repository of a project: the task it becomes is
+// that repository's.
+func (s *Store) AddRepoEvent(ctx context.Context, channel, sender, body, agent, repoID string) (Event, error) {
+	ev, _, err := s.addEvent(ctx, "", channel, sender, body, agent, repoID)
+	return ev, err
+}
+
+func (s *Store) addEvent(ctx context.Context, id, channel, sender, body, agent, repoID string) (ev Event, dup bool, err error) {
 	if id == "" {
 		id = newID("ev")
 	}
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		now := nowMS()
-		res, err := tx.ExecContext(ctx, `INSERT INTO events(id,channel,sender,body,state,received_at,agent) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
-			id, channel, sender, body, EventReceived, now, agent)
+		res, err := tx.ExecContext(ctx, `INSERT INTO events(id,channel,sender,body,state,received_at,agent,repo_id) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
+			id, channel, sender, body, EventReceived, now, agent, repoID)
 		if err != nil {
 			return err
 		}
@@ -651,9 +686,9 @@ func (s *Store) MarkEventError(ctx context.Context, eventID, msg string) error {
 
 func createTask(ctx context.Context, tx *sql.Tx, ev Event, title string, needsReply bool, reason, activityText string) (Task, error) {
 	now := nowMS()
-	t := Task{ID: newID("task"), Title: title, State: TaskTriaged, NeedsReply: needsReply, CreatedAt: now, UpdatedAt: now, Agent: ev.Agent}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks(id,title,state,needs_reply,created_at,updated_at,agent) VALUES(?,?,?,?,?,?,?)`,
-		t.ID, t.Title, t.State, t.NeedsReply, now, now, t.Agent); err != nil {
+	t := Task{ID: newID("task"), Title: title, State: TaskTriaged, NeedsReply: needsReply, CreatedAt: now, UpdatedAt: now, Agent: ev.Agent, RepoID: ev.RepoID}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks(id,title,state,needs_reply,created_at,updated_at,agent,repo_id) VALUES(?,?,?,?,?,?,?,?)`,
+		t.ID, t.Title, t.State, t.NeedsReply, now, now, t.Agent, t.RepoID); err != nil {
 		return t, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO task_sources(task_id,event_id) VALUES(?,?)`, t.ID, ev.ID); err != nil {
@@ -747,13 +782,13 @@ func listEvents(ctx context.Context, q querier, limit int) ([]Event, error) {
 
 // ---- tasks ----
 
-const taskCols = `id,title,state,needs_reply,research,draft,question,last_error,created_at,updated_at,agent,due,due_tentative,due_reason,deadline,user_action,question_options,summary,category,plan_rev,action_kind,action_buttons`
+const taskCols = `id,title,state,needs_reply,research,draft,question,last_error,created_at,updated_at,agent,due,due_tentative,due_reason,deadline,user_action,question_options,summary,category,plan_rev,action_kind,action_buttons,repo_id`
 
 func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
 	var options, buttons string
 	err := row.Scan(&t.ID, &t.Title, &t.State, &t.NeedsReply, &t.Research, &t.Draft, &t.Question, &t.LastError, &t.CreatedAt, &t.UpdatedAt, &t.Agent,
-		&t.Due, &t.DueTentative, &t.DueReason, &t.Deadline, &t.UserAction, &options, &t.Summary, &t.Category, &t.PlanRev, &t.ActionKind, &buttons)
+		&t.Due, &t.DueTentative, &t.DueReason, &t.Deadline, &t.UserAction, &options, &t.Summary, &t.Category, &t.PlanRev, &t.ActionKind, &buttons, &t.RepoID)
 	t.QuestionOptions, t.ActionButtons = []string{}, []string{}
 	if options != "" {
 		json.Unmarshal([]byte(options), &t.QuestionOptions)

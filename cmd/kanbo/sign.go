@@ -16,6 +16,19 @@ import (
 // command (KANBO_SIGN_TICKET), and Kanbo's vault signs, once per ticket. Started by anyone else it has no
 // ticket and signs nothing.
 
+// signArgs says whether the program was started to sign, and with what arguments. git starts its
+// gpg.ssh.program with ssh-keygen's arguments and nothing before them (-Y sign ...), so that is how the
+// program is recognised; `kanbo sign -Y sign ...` is the same thing by name.
+func signArgs(args []string) ([]string, bool) {
+	switch {
+	case len(args) > 0 && args[0] == "sign":
+		return args[1:], true
+	case len(args) > 0 && args[0] == "-Y":
+		return args, true
+	}
+	return nil, false
+}
+
 // signMain is `kanbo sign`; it returns the exit code.
 func signMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	action, namespace, file := "", "", ""

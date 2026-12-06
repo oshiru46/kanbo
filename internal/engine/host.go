@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +28,48 @@ type host struct {
 	distro string // empty: this machine
 	// signer, when set, has the commits Kanbo makes here signed with a key of Kanbo's own (see gitSigned).
 	signer CommitSigner
+	// gitConfig is the repository's git settings of Kanbo's own (see store/gitconfig.go), as the environment
+	// variables that give them to git, separated by NUL; empty: none. A string, so that hosts compare.
+	gitConfig string
+}
+
+// withGitConfig is the host with git settings of Kanbo's own on top of the repository's: every program
+// started there (git, the agent, the commands it asks for) gets them, as GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n>
+// and GIT_CONFIG_VALUE_<n>, which git reads as if each were given with -c. Nothing is written into any
+// configuration file. An empty list leaves git as it is: no variable is added.
+func (h host) withGitConfig(list []store.GitSetting) host {
+	h.gitConfig = strings.Join(gitConfigEnv(list), "\x00")
+	return h
+}
+
+func gitConfigEnv(list []store.GitSetting) []string {
+	if len(list) == 0 {
+		return nil
+	}
+	env := []string{"GIT_CONFIG_COUNT=" + strconv.Itoa(len(list))}
+	for i, s := range list {
+		n := strconv.Itoa(i)
+		env = append(env, "GIT_CONFIG_KEY_"+n+"="+s.Key, "GIT_CONFIG_VALUE_"+n+"="+s.Value)
+	}
+	return env
+}
+
+// gitEnv are the environment variables that carry the repository's git settings of Kanbo's own; nil: none.
+func (h host) gitEnv() []string {
+	if h.gitConfig == "" {
+		return nil
+	}
+	return strings.Split(h.gitConfig, "\x00")
+}
+
+// forRepo is the host with the git settings of Kanbo's own for the repository at paths (its folder, its top
+// level) in the environment.
+func (e *Engine) forRepo(ctx context.Context, h host, envID string, paths ...string) host {
+	list, err := e.Store.GitConfigFor(ctx, envID, paths...)
+	if err != nil {
+		slog.Warn("git settings of the repository", "repo", paths, "err", err)
+	}
+	return h.withGitConfig(list)
 }
 
 // CommitSigner has a git command sign the commit it creates with a key kept for Kanbo, instead of whatever
@@ -57,6 +101,9 @@ func (h host) local() bool { return h.distro == "" }
 
 // command prepares name to run in dir (empty: anywhere) with extra environment variables, as NAME=value.
 func (h host) command(ctx context.Context, dir string, env []string, name string, args ...string) *exec.Cmd {
+	if g := h.gitEnv(); g != nil {
+		env = append(g, env...)
+	}
 	if h.local() {
 		cmd := exec.CommandContext(ctx, name, args...)
 		cmd.Dir, cmd.Env = dir, append(os.Environ(), env...)

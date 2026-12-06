@@ -55,9 +55,9 @@ func (c *ClaudeCLI) Structured(ctx context.Context, req Request) (Response, erro
 	// Run outside any project so no repository files or CLAUDE.md reach the model.
 	if req.WebSearch {
 		// Search only: no page fetching, no files, no commands. Checked by hand against Claude Code 2.1.
-		return c.run(ctx, req, os.TempDir(), "", nil, false, "--safe-mode", "--tools", "WebSearch", "--allowedTools", "WebSearch")
+		return c.run(ctx, req, os.TempDir(), "", nil, nil, false, "--safe-mode", "--tools", "WebSearch", "--allowedTools", "WebSearch")
 	}
-	return c.run(ctx, req, os.TempDir(), "", nil, false, "--safe-mode", "--tools", "")
+	return c.run(ctx, req, os.TempDir(), "", nil, nil, false, "--safe-mode", "--tools", "")
 }
 
 // CodeRequest asks an agent to change the files in Dir and report what it did as structured output.
@@ -78,6 +78,10 @@ type CodeRequest struct {
 	AllowWeb bool
 	// Progress, when set, is called while the agent works with short lines saying what it is doing.
 	Progress func(line string)
+	// Env are environment variables (NAME=value) for the agent and so for what it starts (the git it runs):
+	// the repository's git settings of Kanbo's own, say. Not handed on to a run in herdr, whose session the
+	// herdr server starts.
+	Env []string
 }
 
 // Coder is implemented by providers that can change files in a folder.
@@ -100,7 +104,7 @@ func (c *ClaudeCLI) Code(ctx context.Context, req CodeRequest) (Response, error)
 	if req.Herdr != nil {
 		return c.codeInHerdr(ctx, req, args)
 	}
-	return c.run(ctx, req.Request, req.Dir, req.Distro, req.Progress, true, args...)
+	return c.run(ctx, req.Request, req.Dir, req.Distro, req.Env, req.Progress, true, args...)
 }
 
 // outsideStep are tools that act beyond the step they are used in: schedules, other sessions, worktrees
@@ -134,7 +138,7 @@ func (c *ClaudeCLI) CanCode(string) bool { return true }
 
 // run starts the CLI and reads its answer. With progress set, the CLI streams what it does as it goes and
 // the answer is the stream's closing line. With distro set, the CLI of that WSL distribution is started there.
-func (c *ClaudeCLI) run(ctx context.Context, req Request, dir, distro string, progress func(string), add bool, toolArgs ...string) (Response, error) {
+func (c *ClaudeCLI) run(ctx context.Context, req Request, dir, distro string, env []string, progress func(string), add bool, toolArgs ...string) (Response, error) {
 	f, err := os.CreateTemp("", "kanbo-prompt-*.md")
 	if err != nil {
 		return Response{}, err
@@ -180,12 +184,15 @@ func (c *ClaudeCLI) run(ctx context.Context, req Request, dir, distro string, pr
 	}
 	cmd := killTree(exec.CommandContext(ctx, c.Bin, append(args, toolArgs...)...))
 	cmd.Dir = dir
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	pid := ""
 	if distro != "" {
 		// Through a login shell, so that the CLI is found where the user's profile puts it on PATH. Guarded,
 		// so that stopping it here also stops it there (see remote.go).
 		pid = NewPidFile()
-		cmd = wslCommand(ctx, distro, dir, "bash", append([]string{"-lc", Guarded, pid, "claude"}, append(args, toolArgs...)...)...)
+		cmd = wslCommandEnv(ctx, distro, dir, env, "bash", append([]string{"-lc", Guarded, pid, "claude"}, append(args, toolArgs...)...)...)
 	}
 	cmd.Stdin = strings.NewReader(req.Input)
 	var stdout, stderr bytes.Buffer
@@ -286,8 +293,14 @@ func firstLine(s string) string {
 // wslCommand prepares a program to run inside a WSL distribution, in dir there (empty: anywhere). The
 // arguments arrive exactly as given.
 func wslCommand(ctx context.Context, distro, dir, name string, args ...string) *exec.Cmd {
+	return wslCommandEnv(ctx, distro, dir, nil, name, args...)
+}
+
+// wslCommandEnv is wslCommand with environment variables (NAME=value) for the program, handed on into the
+// distribution (WSLENV) or over SSH.
+func wslCommandEnv(ctx context.Context, distro, dir string, env []string, name string, args ...string) *exec.Cmd {
 	if host, ok := SSHHost(distro); ok {
-		return sshCommand(ctx, host, dir, name, args...)
+		return SSHCommand(ctx, host, dir, env, name, args...)
 	}
 	wsl := []string{"-d", distro}
 	if dir != "" {
@@ -296,6 +309,18 @@ func wslCommand(ctx context.Context, distro, dir, name string, args ...string) *
 	cmd := killTree(exec.CommandContext(ctx, "wsl.exe", append(append(wsl, "--exec", name), args...)...))
 	// Without this, wsl.exe prints its own messages in UTF-16.
 	cmd.Env = append(os.Environ(), "WSL_UTF8=1")
+	if len(env) > 0 {
+		names := []string{}
+		if cur := os.Getenv("WSLENV"); cur != "" {
+			names = append(names, cur)
+		}
+		for _, kv := range env {
+			if i := strings.IndexByte(kv, '='); i > 0 {
+				names = append(names, kv[:i])
+			}
+		}
+		cmd.Env = append(append(cmd.Env, env...), "WSLENV="+strings.Join(names, ":"))
+	}
 	return cmd
 }
 

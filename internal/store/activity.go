@@ -30,6 +30,8 @@ type ActivityTask struct {
 	Title     string `json:"title"`
 	State     string `json:"state"`
 	UpdatedAt int64  `json:"updated_at"`
+	// RepoID is the repository of the project the task is about; empty = the project as a whole.
+	RepoID string `json:"repo_id"`
 	// Counts are the task's current steps by state.
 	Counts map[string]int `json:"counts"`
 	Steps  []ActivityStep `json:"steps"`
@@ -54,6 +56,11 @@ const projectTasks = `SELECT COALESCE(NULLIF(c.task_id,''), (SELECT e.task_id FR
 
 // ProjectActivity returns the state of the AI's work on the project's tasks.
 func (s *Store) ProjectActivity(ctx context.Context, projectID string) (ProjectActivity, error) {
+	return s.ProjectActivityIn(ctx, projectID, AllRepos)
+}
+
+// ProjectActivityIn is ProjectActivity narrowed to the tasks of one repository by f.
+func (s *Store) ProjectActivityIn(ctx context.Context, projectID string, f RepoFilter) (ProjectActivity, error) {
 	a := ProjectActivity{ProjectID: projectID, Counts: map[string]int{}, Tasks: []ActivityTask{}}
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		var n int
@@ -62,8 +69,9 @@ func (s *Store) ProjectActivity(ctx context.Context, projectID string) (ProjectA
 		} else if n == 0 {
 			return ErrNotFound
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT t.id, t.title, t.state, t.updated_at, t.plan_rev FROM tasks t WHERE t.plan_rev>0 AND t.id IN (`+projectTasks+`)
-			ORDER BY t.updated_at DESC, t.id DESC`, projectID)
+		cond, args := f.where("t.repo_id")
+		rows, err := tx.QueryContext(ctx, `SELECT t.id, t.title, t.state, t.updated_at, t.plan_rev, t.repo_id FROM tasks t WHERE t.plan_rev>0 AND t.id IN (`+projectTasks+`)`+cond+`
+			ORDER BY t.updated_at DESC, t.id DESC`, append([]any{projectID}, args...)...)
 		if err != nil {
 			return err
 		}
@@ -71,7 +79,7 @@ func (s *Store) ProjectActivity(ctx context.Context, projectID string) (ProjectA
 		for rows.Next() {
 			var t ActivityTask
 			var rev int
-			if err := rows.Scan(&t.ID, &t.Title, &t.State, &t.UpdatedAt, &rev); err != nil {
+			if err := rows.Scan(&t.ID, &t.Title, &t.State, &t.UpdatedAt, &rev, &t.RepoID); err != nil {
 				rows.Close()
 				return err
 			}

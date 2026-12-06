@@ -173,6 +173,7 @@ func (e *Engine) branchGroups(ctx context.Context, taskID string) ([]branchGroup
 			root = "" // the repository is gone
 		} else {
 			root = h.clean(root)
+			h = e.forRepo(ctx, h, st.EnvID, st.Repo, root)
 		}
 		found := false
 		for i := range groups {
@@ -541,6 +542,7 @@ func (e *Engine) Revert(ctx context.Context, taskID string) error {
 			err = errors.New("リポジトリが見つかりません")
 		} else {
 			root = h.clean(root)
+			h = e.forRepo(ctx, h, m.EnvID, m.Repo, root)
 			err = revertMerge(ctx, h, root, m)
 		}
 		if err != nil {

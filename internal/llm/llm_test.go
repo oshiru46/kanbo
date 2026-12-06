@@ -137,3 +137,27 @@ func TestCodeArgs(t *testing.T) {
 		t.Errorf("native: %q", got)
 	}
 }
+
+// Environment variables for the agent reach it in a distribution (named in WSLENV) and over SSH (env).
+func TestWSLCommandEnv(t *testing.T) {
+	env := []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=gpg.format", "GIT_CONFIG_VALUE_0=ssh"}
+	cmd := wslCommandEnv(context.Background(), "Ubuntu", "/src", env, "bash", "-lc", "true")
+	wslenv := ""
+	for _, kv := range cmd.Env {
+		if strings.HasPrefix(kv, "WSLENV=") {
+			wslenv = kv
+		}
+	}
+	for _, name := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"} {
+		if !strings.Contains(wslenv, name) {
+			t.Errorf("%s is not handed on: %q", name, wslenv)
+		}
+	}
+	ssh := wslCommandEnv(context.Background(), SSHTarget("box"), "/src", env, "bash", "-lc", "true")
+	if line := ssh.Args[len(ssh.Args)-1]; !strings.Contains(line, "exec env 'GIT_CONFIG_COUNT=1' 'GIT_CONFIG_KEY_0=gpg.format' 'GIT_CONFIG_VALUE_0=ssh' 'bash'") {
+		t.Errorf("over SSH: %s", line)
+	}
+	if plain := wslCommand(context.Background(), "Ubuntu", "", "true"); strings.Contains(strings.Join(plain.Env, "\n"), "GIT_CONFIG_COUNT=1") {
+		t.Error("a command without variables got them")
+	}
+}

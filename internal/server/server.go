@@ -74,6 +74,11 @@ type Server struct {
 	Branches Branches
 	// EnvTester tries out an execution environment; nil where steps are not run.
 	EnvTester EnvTester
+	// Worktrees lists a repository's worktrees; nil where steps are not run.
+	Worktrees Worktrees
+	// GitConfigs says what git takes a repository's settings to be, with Kanbo's own on top; nil where steps
+	// are not run.
+	GitConfigs GitConfigs
 	// Restart asks Kanbo to start again from its executable once no work is running; nil where it cannot.
 	Restart func()
 	// Categories are the kinds of work a step can have, for the graph's filter.
@@ -108,6 +113,8 @@ func (s *Server) Handler() http.Handler {
 	s.projectRoutes(mux)
 	s.artifactRoutes(mux)
 	s.vaultRoutes(mux)
+	s.repoRoutes(mux)
+	s.devRoutes(mux)
 	mux.HandleFunc("POST /api/restart", s.restart)
 	mux.HandleFunc("GET /api/agents", s.agents)
 	mux.HandleFunc("PUT /api/settings", s.saveSettings)
