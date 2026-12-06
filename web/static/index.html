@@ -123,6 +123,76 @@ p.muted{margin:0 0 10px}
 @media(max-width:980px){.dock{grid-template-columns:minmax(0,1fr)}.board{grid-template-columns:1fr}}
 code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:1px 5px}
 @media(max-width:980px){.settings{grid-template-columns:1fr}}
+/* the development screen of a project: repositories → sessions, the conversation of one, a vertical timeline */
+.pscreen.wide{max-width:none}
+.dvgrid{display:grid;grid-template-columns:280px minmax(0,1fr) 300px;height:calc(100vh - 118px);min-height:520px;margin-top:10px;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--bg)}
+.dvgrid>section{min-width:0;min-height:0;overflow:auto;padding:12px 14px}
+.dvtree{border-right:1px solid var(--line)}
+.dvrepo{--c:var(--muted);display:inline-flex;align-items:center;gap:5px;font-size:11px;line-height:18px;border-radius:5px;padding:0 6px;border:1px solid color-mix(in srgb,var(--c) 60%,transparent);background:color-mix(in srgb,var(--c) 15%,transparent);color:var(--text);white-space:nowrap;font-weight:600;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.dvrepo::before{content:"";width:8px;height:8px;border-radius:2px;background:var(--c);flex:none}
+button.dvrepo{cursor:pointer}.dvrepo.off{opacity:.4}
+.dvag{display:inline-block;font-size:10.5px;line-height:16px;font-weight:700;border-radius:4px;padding:0 5px;white-space:nowrap;border:1px solid var(--muted);color:var(--muted)}
+.dvag.claude{color:#d97757;border-color:#d97757}
+.dvdot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}
+.dvdot.go{background:var(--green)}.dvdot.run{background:var(--accent)}.dvdot.bad{background:var(--bad)}.dvdot.wait{background:var(--warn)}
+.dvseg{display:inline-flex;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+.dvseg button{border:0;border-radius:0;padding:2px 9px;font-size:12px;background:transparent}
+.dvseg button.on{background:var(--accent);color:var(--bg);font-weight:700}
+.dvnode{margin-bottom:8px}
+.dvhead{display:flex;align-items:center;gap:6px;padding:4px 6px;border-radius:6px;cursor:pointer;min-width:0}
+.dvhead:hover{background:var(--panel)}
+.dvhead .arw{width:12px;color:var(--muted);font-size:11px;flex:none}
+.dvhead .cnt{font-size:11px;color:var(--muted);white-space:nowrap;flex:none}
+.dvkids{margin:2px 0 0 18px;padding-left:8px;border-left:2px solid color-mix(in srgb,var(--c) 50%,transparent)}
+.dvs{padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--panel);margin-bottom:5px;cursor:pointer}
+.dvs:hover{border-color:var(--accent)}
+.dvs.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.dvs .t{font-size:13px;font-weight:700;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dvs.ref{padding:3px 9px;border-style:dashed;background:transparent;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dvs.ref.sel{color:var(--text)}
+.dvmeta{font:11.5px/1.5 ui-monospace,monospace;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dvhl{outline:2px solid color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:1px}
+.dvconv{display:flex;flex-direction:column;padding:0 !important;overflow:hidden !important}
+.dvconv .dvtop{flex:none;padding:12px 14px 8px;border-bottom:1px solid var(--line)}
+.dvconv .dvbody{flex:1;min-height:0;overflow:auto;padding:8px 14px 12px}
+.dvconv .dvsend{flex:none;border-top:1px solid var(--line);background:var(--panel);padding:8px 14px 10px}
+.dvctx{--c:var(--muted);display:flex;gap:6px;align-items:center;padding:7px 12px;border:1px solid var(--line);border-left:4px solid var(--c);border-radius:8px;background:color-mix(in srgb,var(--c) 8%,var(--panel));flex-wrap:nowrap;min-width:0}
+.dvctx>*{flex:none}.dvctx>code{flex:0 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:40px}
+.dvctx .dvrepos{display:flex;gap:4px;flex:0 0 auto;min-width:0;max-width:45%;overflow:hidden}.dvctx .dvrepos .dvrepo{flex:none}
+.dvmsg{margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.dvmsg .who{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11px;color:var(--muted);margin-bottom:2px;white-space:normal}
+.dvmsg.you{border-left:2px solid var(--muted);padding:4px 10px}
+.dvmsg.sec{border-left:2px solid var(--warn);padding:4px 10px}
+.dvmsg.step{border:1px solid var(--line);border-radius:7px;background:var(--panel);padding:5px 10px;white-space:normal}
+.dvtl{border-left:1px solid var(--line);padding:0 !important;display:flex;flex-direction:column;background:color-mix(in srgb,var(--panel) 45%,var(--bg));overflow:hidden !important}
+.dvtl .tlhead{flex:none;padding:10px 12px 8px;border-bottom:1px solid var(--line);background:var(--panel)}
+.dvtl .chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+.dvtl .tlscroll{flex:1;min-height:0;overflow:auto;position:relative}
+.dvtl .tlcanvas{position:relative;margin-right:6px}
+.dvtl .tick{position:absolute;left:0;width:38px;text-align:right;font:10.5px ui-monospace,monospace;color:var(--muted);transform:translateY(-50%);white-space:nowrap}
+.dvtl .gline{position:absolute;left:42px;right:0;border-top:1px dashed color-mix(in srgb,var(--line) 80%,transparent)}
+.dvtl .gline.major{border-top-style:solid}
+.dvtl .lanes{position:absolute;left:44px;right:0;top:0;bottom:0}
+.dvtl .nowline{position:absolute;left:36px;right:0;border-top:2px solid var(--bad);z-index:3}
+.dvtl .nowline span{position:absolute;left:-36px;top:-9px;font:10px/16px ui-monospace,monospace;color:#fff;background:var(--bad);border-radius:4px;padding:0 3px}
+.dvtl .band{position:absolute;border:1px solid color-mix(in srgb,var(--text) 22%,transparent);border-radius:6px;overflow:hidden;cursor:pointer;background:var(--bg)}
+.dvtl .band:hover{border-color:var(--accent)}
+.dvtl .band.sel{box-shadow:0 0 0 2px var(--accent);border-color:var(--accent);z-index:2}
+.dvtl .sg{--c:var(--muted);position:absolute;left:0;right:0;background:color-mix(in srgb,var(--c) 38%,var(--bg))}
+.dvtl .sg::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--c)}
+.dvtl .sg.live{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--c) 48%,var(--bg)) 0 6px,color-mix(in srgb,var(--c) 24%,var(--bg)) 6px 12px)}
+.dvtl .sg.wait{background:color-mix(in srgb,var(--warn) 10%,var(--bg));border:1.5px dashed var(--warn);border-radius:5px}
+.dvtl .sg.wait::before{display:none}
+.dvtl .sg.ro{background:color-mix(in srgb,var(--c) 10%,var(--bg));border:1.5px dotted var(--c);border-radius:5px}
+.dvtl .sg.fail{background:color-mix(in srgb,var(--c) 30%,var(--bg));border-bottom:3px solid var(--bad)}
+.dvtl .sg+.sg{box-shadow:inset 0 -1px 0 color-mix(in srgb,var(--text) 25%,transparent)}
+.dvtl .blabel{position:relative;z-index:1;padding:2px 4px 2px 7px;font-size:11px;line-height:1.3;font-weight:600;word-break:break-all;color:var(--text)}
+.dvtl .blabel small{display:block;font-weight:400;font-size:10px}
+.dvtl .tlfoot{flex:none;padding:6px 12px;border-top:1px solid var(--line);font-size:11px;color:var(--muted);background:var(--panel)}
+.dvtl .tlfoot .k{display:inline-block;width:14px;height:10px;border-radius:3px;vertical-align:-1px;margin:0 3px 0 6px}
+@media (max-width:1180px){.dvgrid{grid-template-columns:240px minmax(0,1fr) 260px}}
+@media (max-width:1000px){.dvgrid{grid-template-columns:210px minmax(0,1fr) 230px}.dvtl .blabel small{display:none}}
+@media (max-width:860px){.dvgrid{grid-template-columns:minmax(0,1fr);height:auto}.dvtree{border-right:0;border-bottom:1px solid var(--line);max-height:45vh}.dvconv{height:75vh;border-bottom:1px solid var(--line)}.dvtl{border-left:0;height:65vh}}
 @media(max-width:980px){#detail{overflow:visible}.dbody{overflow:visible}.dchat{position:sticky;bottom:0}body{height:auto}.shell{grid-template-columns:1fr}.pane{border-right:0;border-bottom:1px solid var(--line);overflow:visible}}
 </style>
 </head>
@@ -743,6 +813,7 @@ function setWhere() {
 function showView(next, arg) {
   view = next;
   if (next === 'project' && arg !== undefined) curProject = arg;
+  if (next === 'project') devOf(curProject).fresh = true;
   if (next === 'settings' && arg) setTab = arg;
   if (next === 'tasks') taskFilter = arg === 'attention' || arg === 'inbox' ? arg : 'all';
   railSel = next === 'tasks' ? 'g:tasks' : next === 'graph' ? 'g:processing' : next === 'settings' ? 'set' : 'p:' + curProject;
@@ -944,6 +1015,13 @@ async function loadProjects() {
     try { projAct[curProject] = (await api('GET', '/api/projects/' + encodeURIComponent(curProject) + '/activity')).activity; } catch (err) { showError(err); }
   }
   if (view === 'project' && projTab[curProject] === 'artifacts' && artOf(curProject).list) await fetchArtifacts(curProject);
+  const shown = projectData.projects.find(p => p.id === curProject);
+  if (view === 'project' && shown && projectTabOf(shown) === 'dev') {
+    // The worktrees only when the screen is opened: listing them runs git in every repository.
+    const s = devOf(curProject), wt = s.fresh;
+    s.fresh = false;
+    await fetchDev(curProject, wt);
+  }
   const graphOn = view === 'project' && projTab[curProject] === 'processing';
   if (graphOn) await fetchProjectGraph(curProject);
   await loadInlineTasks();
@@ -962,7 +1040,8 @@ const inlineTask = {}, inlineDraft = {};
 async function loadInlineTasks() {
   const ids = [...new Set([
     ...projectData.projects.flatMap(p => p.candidates).filter(c => c.task_id && NEEDS_ME.includes(c.task_state)).map(c => c.task_id),
-    ...Object.values(projAct).flatMap(a => a.tasks).filter(t => NEEDS_ME.includes(t.state)).map(t => t.id), ...talkOpen])];
+    ...Object.values(projAct).flatMap(a => a.tasks).filter(t => NEEDS_ME.includes(t.state)).map(t => t.id), ...talkOpen,
+    ...(devState[curProject] && devState[curProject].sel ? [devState[curProject].sel] : [])])];
   for (const k of Object.keys(inlineTask)) if (!ids.includes(k)) delete inlineTask[k];
   await Promise.all(ids.map(async id => { try { inlineTask[id] = await api('GET', '/api/tasks/' + encodeURIComponent(id)); } catch { delete inlineTask[id]; } }));
 }
@@ -1113,7 +1192,7 @@ async function sendInstruction(id) {
   await loadProjects();
 }
 // ---- the project screen: tabs and overview panels that follow the project's kind ----
-const PTAB = { overview: '概要', board: 'かんばん', processing: 'AIの処理', candidates: '候補', artifacts: '成果物（HTML）', settings: 'プロジェクト設定' };
+const PTAB = { dev: '開発', overview: '概要', board: 'かんばん', processing: 'AIの処理', candidates: '候補', artifacts: '成果物（HTML）', settings: 'プロジェクト設定' };
 // Pages the AI registered for the project (POST /api/artifacts, `kanbo artifact add`), shown in a sandboxed iframe (no allow-same-origin: the page cannot reach Kanbo's API).
 const artState = {};
 const artOf = id => artState[id] || (artState[id] = { list: null, sel: null, error: '', deleting: '' });
@@ -1211,6 +1290,197 @@ function projectCandidates(p) {
     <form data-cand-add class="row"><input type="text" maxlength="120" placeholder="候補を足す（タイトル）" style="flex:1;width:auto" aria-label="候補のタイトル"><button type="submit">追加</button></form>
     ${rest.length ? `<details><summary>済み・見送り（${rest.length}件）</summary>${rest.map((c, i) => candidateCard(c, i, rest.length)).join('')}</details>` : ''}`;
 }
+// ---- the development screen (a project of the kind 「開発」 with a repository) ----
+// Left: the project's repositories, each with its sessions (a session is a task; "↪" lists one of another
+// repository that also worked here). Middle: the conversation of the chosen session, answered and continued
+// as on the project screen. Right: a timeline, the newest at the top: a band per session, a part of it per
+// step, coloured by the step's repository. The data is GET /api/projects/{id}/dev; the worktrees are asked
+// for (they run git) only when the screen is opened and when the human asks for them.
+const DEV_COLORS = ['#7c6cf0', '#2e9fd8', '#e0884a', '#33b072', '#d9579a', '#b8a020', '#6f98b4', '#a1887f'];
+const DEV_STATUS = { approval: ['実行の許可待ち', 'wait'], running: ['動作中', 'run'], question: ['質問の答え待ち', 'wait'], failed: ['失敗', 'bad'], merge: ['マージ待ち', 'go'], review: ['確認待ち', 'wait'], done: ['完了', ''] };
+// The spans the timeline can show: label, hours, pixels per hour.
+const DEV_RANGE = { h3: ['3時間', 3, 200], day: ['1日', 24, 60], week: ['1週', 168, 12] };
+const isDevProject = p => p.kind === 'dev' && (p.repos || []).length > 0;
+const devState = {};
+const devOf = id => devState[id] || (devState[id] = { data: null, sel: null, filter: 'all', range: 'day', only: '', closed: new Set(), wt: null, fresh: true, composing: false, error: '', seq: 0 });
+async function fetchDev(id, worktrees) {
+  const s = devOf(id), seq = ++s.seq;
+  try {
+    const v = await api('GET', '/api/projects/' + encodeURIComponent(id) + '/dev' + (worktrees ? '?worktrees=1' : ''));
+    if (worktrees) s.wt = { sessions: Object.fromEntries(v.sessions.map(x => [x.id, x.worktrees || []])), steps: Object.fromEntries(v.sessions.flatMap(x => x.steps.filter(st => st.worktree).map(st => [st.id, st.worktree]))) };
+    if (seq !== s.seq && !worktrees) return;   // a newer answer is on its way
+    s.data = v; s.error = '';
+    if (!s.sel || !v.sessions.some(x => x.id === s.sel)) s.sel = (v.sessions.find(x => x.needs || x.status === 'running') || v.sessions[0] || {}).id || null;
+  } catch (err) { s.error = String(err.message || err); }
+}
+const devRepo = (v, id) => v.repos.find(r => r.id === id);
+const devColor = (v, id) => { const i = v.repos.findIndex(r => r.id === id); return i < 0 ? 'var(--muted)' : DEV_COLORS[i % DEV_COLORS.length]; };
+const devChip = (v, id) => { const r = devRepo(v, id); return `<span class="dvrepo" style="--c:${devColor(v, id)}" title="${esc(r ? r.path : 'リポジトリの決まっていない作業')}">${esc(r ? r.name : 'プロジェクト全体')}</span>`; };
+const hm = ms => new Date(ms).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+// The agent of a step or a session (its last step that ran with one), as a short tag. Codex only reads.
+function devAgent(st) {
+  const name = st.provider === 'claude' ? 'Claude' : st.provider === 'codex' ? 'Codex' : (agentOf(st.agent || '') || {}).label || st.provider || '';
+  const ro = st.provider === 'codex' && !st.can_change_files;
+  return name ? `<span class="dvag ${esc(st.provider)}" title="${esc(specLabel(st.agent) || name)}${ro ? '（読み取り専用：ファイルは変えない）' : ''}">${esc(name)}${ro ? ' 🔒' : ''}</span>` : '';
+}
+const devLastStep = x => [...x.steps].reverse().find(st => st.provider) || null;
+const devSessionAgent = x => { const st = devLastStep(x); return st ? devAgent(st) : devAgent({ agent: x.agent || meta.settings.work_agent || '', provider: String(x.agent || meta.settings.work_agent || '').split(':')[0] }); };
+// The worktrees of a session, as far as they were listed.
+function devWorktrees(s, x) {
+  if (!s.wt) return null;
+  const paths = (s.wt.sessions[x.id] || []).map(w => w.path);
+  for (const st of x.steps) if (s.wt.steps[st.id] && !paths.includes(s.wt.steps[st.id])) paths.push(s.wt.steps[st.id]);
+  return paths;
+}
+const baseName = p => String(p).split(/[\\/]/).filter(Boolean).pop() || p;
+function devTree(p, s, v) {
+  const keep = x => s.filter === 'running' ? x.status === 'running' : s.filter === 'needs' ? x.needs : true;
+  const groups = [...v.repos.map(r => r.id), ...(v.sessions.some(x => !x.repo_id) ? [''] : [])];
+  const countOf = id => v.counts.find(c => c.repo_id === id) || { sessions: 0, running: 0, needs: 0, branches: 0 };
+  const item = x => {
+    const [label, cls] = DEV_STATUS[x.status] || [x.status, ''], wts = devWorktrees(s, x) || [];
+    return `<div class="dvs ${x.id === s.sel ? 'sel' : ''}" data-dev-s="${esc(x.id)}" title="${esc(x.title)}">
+      <div class="row" style="flex-wrap:nowrap;gap:6px"><span class="dvdot ${cls}" title="${esc(label)}"></span><span class="t">${esc(x.title)}</span>${devSessionAgent(x)}</div>
+      <div class="dvmeta">${esc(label)} · ${x.branch ? '⎇ ' + esc(x.branch) : 'ブランチなし'}${wts.length ? ' · 📁 ' + esc(wts.map(baseName).join(', ')) : ''}</div></div>`;
+  };
+  const ref = (x, rid) => { const n = x.steps.filter(st => st.repo_id === rid).length; return `<div class="dvs ref ${x.id === s.sel ? 'sel' : ''}" data-dev-s="${esc(x.id)}" title="${esc(x.title)}">↪ ${esc(x.title)}（${esc((devRepo(v, x.repo_id) || { name: 'プロジェクト全体' }).name)} のセッション・ステップ ${n} 件）</div>`; };
+  const nodes = groups.map(rid => {
+    const own = v.sessions.filter(x => x.repo_id === rid && keep(x)), refs = rid ? v.sessions.filter(x => x.repo_id !== rid && x.repo_ids.includes(rid) && keep(x)) : [];
+    const c = countOf(rid), open = !s.closed.has(rid);
+    const cnt = `<span title="作業が残っているブランチ">⎇ ${c.branches}</span>` + (c.running ? ` · <span style="color:var(--accent)" title="動作中">● ${c.running}</span>` : '') + (c.needs ? ` · <span style="color:var(--warn)" title="要対応">● ${c.needs}</span>` : '') + (!c.running && !c.needs ? ` · ${c.sessions}件` : '');
+    return `<div class="dvnode" style="--c:${devColor(v, rid)}">
+      <div class="dvhead" data-dev-fold="${esc(rid)}" aria-expanded="${open}"><span class="arw">${open ? '▾' : '▸'}</span>${devChip(v, rid)}<span class="spacer"></span><span class="cnt">${cnt}</span></div>
+      ${open ? `<div class="dvkids">${own.map(item).join('') + refs.map(x => ref(x, rid)).join('') || `<small>${s.filter === 'all' ? 'セッションはまだありません。' : '当てはまるものはありません。'}</small>`}</div>` : ''}</div>`;
+  }).join('');
+  const seg = [['all', 'すべて'], ['running', '動いている'], ['needs', '要対応']].map(([k, l]) => `<button data-dev-filter="${k}" class="${s.filter === k ? 'on' : ''}">${l}</button>`).join('');
+  return `<section class="dvtree" data-keep-scroll="tree">
+    <div class="row" style="margin-bottom:8px;flex-wrap:nowrap"><h2 style="margin:0;flex:1">リポジトリとセッション</h2><button data-dev-new title="新しいセッションを始める（秘書に指示する）" style="padding:2px 9px">＋</button></div>
+    <div class="row" style="margin-bottom:10px"><span class="dvseg">${seg}</span></div>
+    ${nodes}
+    <small>⎇ 作業が残っているブランチの数、● 動作中・要対応の数。「↪」は、ほかのリポジトリのセッションが、このリポジトリでもステップを動かしたものです。${v.more ? '古いセッションは省いています。' : ''}</small></section>`;
+}
+// The conversation of a session: the request, the messages with the secretary and the steps, in time order.
+function devConv(p, s, v) {
+  const x = v.sessions.find(x => x.id === s.sel);
+  if (s.composing || !x) return `<section class="dvconv"><div class="dvbody">
+    ${x ? '<div class="row" style="margin:4px 0 8px"><div class="spacer"></div><button data-dev-compose-close>選んだセッションに戻る</button></div>' : `<div class="empty">${v.sessions.length ? 'セッションを選ぶと、会話がここに出ます。' : 'このプロジェクトのセッションはまだありません。'}</div>`}
+    <div class="panel">${instructBlock(p)}</div></div></section>`;
+  const d = inlineTask[x.id], st0 = devLastStep(x) || x.steps[x.steps.length - 1] || {};
+  const env = st0.environment_id ? (projectData.environments.find(e => e.id === st0.environment_id) || {}).name : '';
+  const wts = devWorktrees(s, x);
+  const wtText = wts === null ? '未取得' : wts.length ? wts.join(' , ') : 'なし';
+  const [label, cls] = DEV_STATUS[x.status] || [x.status, ''];
+  const top = `<div class="dvctx" style="--c:${devColor(v, x.repo_id)}"><span class="dvrepos">${(x.repo_ids.length ? x.repo_ids : ['']).map(id => devChip(v, id)).join('')}</span>
+      <span class="muted" title="作業用ブランチ">⎇</span><code title="${esc(x.branch)}">${esc(x.branch || 'なし')}</code>
+      <span class="muted" title="worktree（作業フォルダ）">📁</span><code title="${esc(wtText)}">${esc(wts && wts.length ? wts.map(baseName).join(', ') : wtText)}</code>
+      <button data-dev-wt title="worktree の一覧を取り直す（各リポジトリで git を実行します）" style="padding:0 6px;font-size:12px">↻</button>
+      <span class="spacer"></span>${env ? `<span class="pill" title="実行環境">${esc(env)}</span>` : ''}${devSessionAgent(x)}</div>
+    <div class="row" style="margin-top:8px;flex-wrap:nowrap"><h3 style="margin:0;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(x.title)}">${esc(x.title)}</h3>${pill([label, cls])}<button data-open-task="${esc(x.id)}" title="タスクの画面で、調査結果や判断の記録も見る">タスクの画面で開く</button></div>`;
+  if (!d) return `<section class="dvconv"><div class="dvtop">${top}</div><div class="dvbody"><small>読み込み中…</small></div></section>`;
+  const t = d.task;
+  const range = st => st.started_at ? hm(st.started_at) + '〜' + (st.finished_at ? hm(st.finished_at) : '') : '';
+  const entries = [
+    ...d.sources.map(src => ({ at: src.received_at, h: `<div class="dvmsg you"><div class="who">${esc(src.channel)} · ${esc(src.from)} · ${time(src.received_at)}</div>${esc(src.text)}${imgs(src)}</div>` })),
+    ...d.messages.map(m => ({ at: m.at, h: `<div class="dvmsg ${m.who === 'human' ? 'you' : 'sec'}"><div class="who">${m.who === 'human' ? 'あなた' : '秘書'} · ${time(m.at)}</div>${esc(m.text)}</div>` })),
+    ...x.steps.map(st => ({ at: st.started_at || st.created_at, h: `<div class="dvmsg step"><div class="who">${devAgent(st)}${st.repo_id || st.repo ? devChip(v, st.repo_id) : ''}<span>ステップ ${st.seq}${st.rev > 1 ? `（${st.rev}回目）` : ''}${range(st) ? ' · ' + range(st) : ''}</span>${pill(STEP_STATE[st.state] || [st.state, ''])}</div>
+        <div>${esc(st.title)}</div>${st.error ? `<div class="notice bad">${esc(st.error)}</div>` : ''}${st.branch ? `<small>⎇ <code>${esc(st.branch)}</code>${st.landed === 'merged' ? ' · マージ済み' : st.landed ? ' · ' + esc(st.landed) : ''}</small>` : ''}</div>` })),
+  ].sort((a, b) => a.at - b.at).map(e => e.h).join('');
+  // What the human can do now: the same blocks as the project screen. A question offers its answers here;
+  // other answers go in the box below, which is the task's conversation.
+  const now = t.state === 'waiting_human'
+    ? `<div data-pc="${esc(t.id)}"><div class="notice warn ask"><b style="white-space:pre-wrap">${esc(t.question)}</b>
+        <div class="row" style="margin-top:8px">${(t.question_options || []).map(o => `<button data-pc-quick="${esc(o)}">${esc(o)}</button>`).join('')}</div><small>ほかの答えは、下の欄に書けます。</small></div></div>${inlineSteps(t.id)}`
+    : t.state === 'done' ? (t.summary ? `<div class="notice say" style="white-space:pre-wrap">${esc(t.summary)}</div>` : '') + inlineSteps(t.id)
+    : t.state === 'running' || t.state === 'triaged' ? `<div class="notice">秘書が作業しています。</div>${inlineSteps(t.id)}` : inlineBlockOf(t.id);
+  const ob = openBranchOf(t.id), can = canTalkTo(t), sending = talkSending.has(t.id);
+  return `<section class="dvconv"><div class="dvtop">${top}</div>
+    <div class="dvbody" data-keep-scroll="conv:${esc(x.id)}" data-stick-end>${entries || '<small>まだ会話はありません。</small>'}${now}${ob ? branchNotice(ob) : ''}</div>
+    <div class="dvsend" data-pc="${esc(t.id)}"><div class="row" style="flex-wrap:nowrap;align-items:flex-end"><textarea data-pc-talk maxlength="8000" style="min-height:48px;flex:1;width:auto;resize:none" aria-label="セッション「${esc(t.title)}」への返信" ${can && !sending ? '' : 'disabled'} placeholder="${talkPlaceholder(t)}">${esc(chatDraft[t.id] || '')}</textarea>
+      <button class="primary" data-pc-talk-send ${can && !sending ? '' : 'disabled'}>${sending ? '送信中…' : '送信'}</button></div>
+      <small>このタスクの秘書に届きます。作業が要るときは、新しいステップとして足されます（動いているエージェントには届きません）。</small></div></section>`;
+}
+// The timeline: time runs down from now at the top; sessions that overlap in time sit side by side.
+function devTimeline(p, s, v) {
+  const now = Date.now(), [, hours, pxh] = DEV_RANGE[s.range], PAD = 12, from = now - hours * 3600e3;
+  const y = t => PAD + (now - t) / 3600e3 * pxh;
+  const items = [];
+  for (const x of v.sessions) {
+    if (s.only && !x.repo_ids.includes(s.only)) continue;
+    const steps = x.steps.filter(st => st.started_at), waiting = x.status === 'question' || x.status === 'approval';
+    if (!steps.length && !waiting) continue;
+    const start = steps.length ? Math.min(...steps.map(st => st.started_at)) : x.waiting_since || x.updated_at;
+    const end = waiting || !x.finished_at ? now : x.finished_at;
+    if (end < from) continue;
+    items.push({ x, steps, waiting, start: Math.max(start, from), end: Math.min(end, now) });
+  }
+  // Lanes: the newest first, each band in the first lane free below the one above it.
+  const minH = 18, gap = 6, lanes = [];
+  items.sort((a, b) => b.end - a.end);
+  for (const it of items) {
+    it.top = y(it.end); it.h = Math.max(minH, y(it.start) - it.top);
+    let l = lanes.findIndex(bottom => bottom + gap <= it.top);
+    if (l < 0) { l = lanes.length; lanes.push(0); }
+    lanes[l] = it.top + it.h; it.lane = l;
+  }
+  const n = Math.max(1, lanes.length), height = PAD * 2 + hours * pxh;
+  const bands = items.map(it => {
+    const x = it.x, [label] = DEV_STATUS[x.status] || [x.status];
+    const seg = (cls, a, b, c) => { const top = Math.max(0, y(b) - it.top), bot = Math.min(it.h, y(a) - it.top); return bot - top < 1 ? '' : `<div class="sg ${cls}" style="top:${top}px;height:${bot - top}px${c ? ';--c:' + c : ''}"></div>`; };
+    const parts = it.steps.map(st => seg(st.state === 'running' ? 'live' : st.state === 'failed' ? 'fail' : st.can_change_files ? 'run' : 'ro', Math.max(st.started_at, it.start), Math.min(st.finished_at || now, it.end), devColor(v, st.repo_id))).join('');
+    const lastEnd = Math.max(0, ...it.steps.map(st => st.finished_at || now));
+    const wait = it.waiting ? seg('wait', Math.max(lastEnd || it.start, it.start), it.end) : '';
+    const tip = `${x.repo_ids.map(id => (devRepo(v, id) || { name: 'プロジェクト全体' }).name).join('・') || 'プロジェクト全体'} · ${x.title} · ${hm(it.start)}〜${x.finished_at && !it.waiting ? hm(it.end) : ''}（${label}）\n` + it.steps.map(st => `${st.seq}. ${(devRepo(v, st.repo_id) || { name: '-' }).name} ${st.title} ${hm(st.started_at)}〜${st.finished_at ? hm(st.finished_at) : ''}`).join('\n');
+    return `<div class="band ${x.id === s.sel ? 'sel' : ''}" data-dev-s="${esc(x.id)}" style="left:calc(${it.lane} * 100% / ${n});width:calc(100% / ${n} - 4px);top:${it.top}px;height:${it.h}px" title="${esc(tip)}">
+      ${parts}${wait}<div class="blabel">${esc(x.title)}${it.h >= 34 ? `<small>${x.status === 'running' ? '● ' : it.waiting ? '⏳ ' : x.status === 'failed' ? '✕ ' : ''}${esc(label)}</small>` : ''}</div></div>`;
+  }).join('');
+  // Grid lines every half hour, hour, six hours or day, whichever leaves room between their labels.
+  const stepH = pxh >= 150 ? 0.5 : pxh >= 40 ? 1 : 6, ms = Math.min(stepH, 1) * 3600e3;
+  let ticks = '';
+  const d0 = new Date(now); d0.setMinutes(0, 0, 0);
+  for (let t = d0.getTime() + (stepH < 1 && new Date(now).getMinutes() >= 30 ? ms : 0); t >= from; t -= ms) {
+    const dt = new Date(t), midnight = dt.getHours() === 0 && dt.getMinutes() === 0, major = midnight || stepH < 6 && dt.getMinutes() === 0;
+    if (stepH >= 6 && dt.getHours() % 6) continue;
+    const text = midnight ? `${dt.getMonth() + 1}/${dt.getDate()}` : stepH < 1 && dt.getMinutes() ? '' : hm(t);
+    ticks += `${text ? `<div class="tick" style="top:${y(t)}px">${text}</div>` : ''}<div class="gline ${major ? 'major' : ''}" style="top:${y(t)}px"></div>`;
+  }
+  const seg = Object.entries(DEV_RANGE).map(([k, [l]]) => `<button data-dev-range="${k}" class="${s.range === k ? 'on' : ''}">${l}</button>`).join('');
+  const active = new Set(items.flatMap(it => it.x.repo_ids));
+  const chips = v.repos.map(r => `<button class="dvrepo ${s.only && s.only !== r.id || !s.only && !active.has(r.id) ? 'off' : ''}" style="--c:${devColor(v, r.id)}" data-dev-only="${esc(r.id)}" title="${s.only === r.id ? '絞り込みを外す' : `${esc(r.name)} のセッションだけにする`}${active.has(r.id) || s.only ? '' : '（この期間は動きなし）'}">${esc(r.name)}</button>`).join('');
+  return `<section class="dvtl">
+    <div class="tlhead"><div class="row" style="gap:6px;flex-wrap:nowrap"><h2 style="margin:0;flex:1">タイムライン</h2><span class="dvseg">${seg}</span></div>
+      <div class="row" style="margin-top:4px"><small style="flex:1">↑ 新しい · 帯＝セッション、色＝リポジトリ</small></div>
+      <div class="chips">${chips}</div></div>
+    <div class="tlscroll" data-keep-scroll="tl:${s.range}"><div class="tlcanvas" style="height:${height}px">${ticks}
+      <div class="nowline" style="top:${PAD}px"><span>${hm(now)}</span></div>
+      <div class="lanes">${bands}</div>
+      ${items.length ? '' : `<div class="empty" style="position:absolute;left:50px;right:8px;top:30px">この${DEV_RANGE[s.range][0]}に動いたセッションはありません。</div>`}</div></div>
+    <div class="tlfoot"><span class="k" style="margin-left:0;background:color-mix(in srgb,${DEV_COLORS[0]} 40%,var(--bg))"></span>ステップ<span class="k" style="background:repeating-linear-gradient(135deg,color-mix(in srgb,${DEV_COLORS[0]} 48%,var(--bg)) 0 3px,transparent 3px 6px)"></span>動作中<span class="k" style="border:1.5px dashed var(--warn)"></span>入力待ち<br><span class="k" style="margin-left:0;border:1.5px dotted var(--muted)"></span>読むだけ<span class="k" style="border-bottom:3px solid var(--bad);background:var(--line)"></span>失敗</div></section>`;
+}
+function projectDev(p) {
+  const s = devOf(p.id), v = s.data;
+  if (!v) return s.error ? `<div class="notice bad">${esc(s.error)}</div>` : '<div class="empty">読み込み中…</div>';
+  return `${s.error ? `<div class="notice bad">${esc(s.error)}</div>` : ''}<div class="dvgrid">${devTree(p, s, v)}${devConv(p, s, v)}${devTimeline(p, s, v)}</div>`;
+}
+// Picks a session: the tree, the conversation and the timeline follow, and the other side scrolls to it.
+function devPick(pid, id, from) {
+  const s = devOf(pid);
+  s.sel = id; s.composing = false;
+  renderProjects();
+  const other = document.querySelector(from === 'tl' ? `#projectList .dvtree .dvs:not(.ref)[data-dev-s="${CSS.escape(id)}"]` : `#projectList .dvtl .band[data-dev-s="${CSS.escape(id)}"]`);
+  if (other) {
+    const box = other.closest(from === 'tl' ? '.dvtree' : '.tlscroll'), r = other.getBoundingClientRect(), b = box.getBoundingClientRect();
+    if (r.top < b.top || r.bottom > b.bottom) box.scrollTop += r.top - b.top - 40;
+  }
+  if (!inlineTask[id]) api('GET', '/api/tasks/' + encodeURIComponent(id)).then(d => { inlineTask[id] = d; renderProjects(); }).catch(showError);
+}
+// Hovering a session in one place outlines it in the other.
+$('#projectList').addEventListener('mouseover', e => {
+  const el = e.target.closest('[data-dev-s]'), id = el ? el.dataset.devS : '';
+  for (const x of document.querySelectorAll('#projectList .dvhl')) if (x.dataset.devS !== id) x.classList.remove('dvhl');
+  if (el) for (const x of document.querySelectorAll('#projectList [data-dev-s]')) if (x !== el && x.dataset.devS === id) x.classList.add('dvhl');
+});
+const projectTabs = p => [...(isDevProject(p) ? ['dev'] : []), ...kindOf(p).tabs.flatMap(t => t === 'settings' ? ['artifacts', t] : [t])];
+const projectTabOf = p => { const tabs = projectTabs(p); return tabs.includes(projTab[p.id]) ? projTab[p.id] : tabs[0]; };
 function renderProjects() {
   setWhere();
   $('#projectForm').hidden = curProject !== 'new';
@@ -1221,14 +1491,14 @@ function renderProjects() {
   const p = projectData.projects.find(p => p.id === curProject);
   if (!p) { $('#projectList').innerHTML = curProject === 'new' ? '' : '<div class="empty pscreen">プロジェクトはまだありません。左の「＋」から追加します。</div>'; return; }
   const kind = kindOf(p), a = actOf(p.id);
-  const tabs = kind.tabs.flatMap(t => t === 'settings' ? ['artifacts', t] : [t]);
-  const tab = tabs.includes(projTab[p.id]) ? projTab[p.id] : tabs[0];
+  const tabs = projectTabs(p), tab = projectTabOf(p);
   const body = tab === 'overview' ? `<div class="panels">${[...kind.panels.filter(n => PANELS[n]).map(n => PANELS[n](p, a)), memoryPanel()].join('')}</div>`
-    : tab === 'board' ? projectBoard(a) : tab === 'processing' ? projectProcessing(p, a) : tab === 'candidates' ? projectCandidates(p) : tab === 'artifacts' ? projectArtifacts(p) : projectSettings(p);
-  $('#whereMeta').innerHTML = `<span class="pill">進め方：${esc(kind.label)}</span>${p.repo ? `<span class="pill" style="overflow:hidden;text-overflow:ellipsis">${esc(p.repo)}</span>` : ''}`;
+    : tab === 'dev' ? projectDev(p) : tab === 'board' ? projectBoard(a) : tab === 'processing' ? projectProcessing(p, a) : tab === 'candidates' ? projectCandidates(p) : tab === 'artifacts' ? projectArtifacts(p) : projectSettings(p);
+  $('#whereMeta').innerHTML = `<span class="pill">進め方：${esc(kind.label)}</span>${p.repo ? `<span class="pill" style="overflow:hidden;text-overflow:ellipsis">${esc(p.repo)}</span>` : ''}${(p.repos || []).length > 1 ? `<span class="pill">リポジトリ ${p.repos.length}</span>` : ''}`;
+  // The development screen has the whole width and height; its own "＋" offers the instructions instead of the dock.
   const html = `
-    <div class="pscreen" data-project="${esc(p.id)}">
-      <div class="dock"><div>${instructBlock(p)}</div><div>${chatBlock(p)}</div></div>
+    <div class="pscreen ${tab === 'dev' ? 'wide' : ''}" data-project="${esc(p.id)}">
+      ${tab === 'dev' ? '' : `<div class="dock"><div>${instructBlock(p)}</div><div>${chatBlock(p)}</div></div>`}
       <div class="tabs" style="padding-left:0;padding-right:0">${tabs.map(t => `<button data-ptab="${t}" class="${t === tab ? 'on' : ''}">${PTAB[t]}${t === 'candidates' ? `（${p.candidates.filter(c => c.state === 'open').length}）` : t === 'processing' && a.counts && (a.counts.running || a.counts.queued) ? `（${(a.counts.running || 0) + (a.counts.queued || 0)}）` : ''}</button>`).join('')}</div>
       ${body}
     </div>`;
@@ -1241,10 +1511,17 @@ function renderProjects() {
   // So do the logs of the tasks' conversations opened in the screen.
   const talkTops = {};
   for (const l of document.querySelectorAll('#projectList [data-talk-log]')) talkTops[l.dataset.talkLog] = l.scrollTop + l.clientHeight < l.scrollHeight - 4 ? l.scrollTop : null;
+  // The panes of the development screen keep theirs too; a conversation at its end, or new, shows its end.
+  const kept = {};
+  for (const l of document.querySelectorAll('#projectList [data-keep-scroll]')) kept[l.dataset.keepScroll] = { top: l.scrollTop, end: l.scrollTop + l.clientHeight >= l.scrollHeight - 4 };
   $('#projectList').innerHTML = html;
   const log = $('#projectList [data-chat-log]');
   if (log) log.scrollTop = logTop == null ? log.scrollHeight : logTop;
   for (const l of document.querySelectorAll('#projectList [data-talk-log]')) { const top = talkTops[l.dataset.talkLog]; l.scrollTop = top == null ? l.scrollHeight : top; }
+  for (const l of document.querySelectorAll('#projectList [data-keep-scroll]')) {
+    const k = kept[l.dataset.keepScroll], end = l.hasAttribute('data-stick-end');
+    l.scrollTop = end && (!k || k.end) ? l.scrollHeight : k ? k.top : 0;
+  }
 }
 let shownArtifacts = '';
 function addInstructPics(projectId, files) {
@@ -1332,6 +1609,23 @@ $('#projectList').addEventListener('click', e => {
       return;
     }
   }
+  {
+    // The development screen.
+    const pid = project.dataset.project, s = devOf(pid);
+    const pick = has('[data-dev-s]');
+    if (pick) return devPick(pid, pick.dataset.devS, pick.closest('.dvtl') ? 'tl' : 'tree');
+    const fold = has('[data-dev-fold]');
+    if (fold) { const r = fold.dataset.devFold; if (s.closed.has(r)) s.closed.delete(r); else s.closed.add(r); return renderProjects(); }
+    const f = has('[data-dev-filter]');
+    if (f) { s.filter = f.dataset.devFilter; return renderProjects(); }
+    const rg = has('[data-dev-range]');
+    if (rg) { s.range = rg.dataset.devRange; return renderProjects(); }
+    const only = has('[data-dev-only]');
+    if (only) { s.only = s.only === only.dataset.devOnly ? '' : only.dataset.devOnly; return renderProjects(); }
+    if (has('[data-dev-new]')) { s.composing = true; return renderProjects(); }
+    if (has('[data-dev-compose-close]')) { s.composing = false; return renderProjects(); }
+    if (has('[data-dev-wt]')) { const b = has('[data-dev-wt]'); b.disabled = true; b.textContent = '…'; return fetchDev(pid, true).then(renderProjects); }
+  }
   if (cand) {
     const id = cand.dataset.cand, url = '/api/candidates/' + encodeURIComponent(id), c = projectData.projects.flatMap(p => p.candidates).find(c => c.id === id);
     if (!c) return;
@@ -1347,7 +1641,12 @@ $('#projectList').addEventListener('click', e => {
   }
   const id = project.dataset.project, url = '/api/projects/' + encodeURIComponent(id);
   const ptab = has('[data-ptab]');
-  if (ptab) { projTab[project.dataset.project] = ptab.dataset.ptab; renderProjects(); return ptab.dataset.ptab === 'processing' ? loadProjects().catch(showError) : undefined; }
+  if (ptab) {
+    projTab[project.dataset.project] = ptab.dataset.ptab;
+    if (ptab.dataset.ptab === 'dev') devOf(project.dataset.project).fresh = true;
+    renderProjects();
+    return ptab.dataset.ptab === 'processing' || ptab.dataset.ptab === 'dev' ? loadProjects().catch(showError) : undefined;
+  }
   if (has('[data-pgraph-whole]')) { graphFilter.project = ''; return showView('graph'); }
   if (has('[data-art-reload]')) return loadArtifacts(id);
   {
