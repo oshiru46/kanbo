@@ -82,11 +82,13 @@ func (s *Server) addCandidate(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Title string `json:"title"`
 		Body  string `json:"body"`
+		// RepoID is the repository of the project the candidate is about; empty = the project as a whole.
+		RepoID string `json:"repo_id"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	c, _, err := s.Store.AddCandidate(r.Context(), r.PathValue("id"), in.Title, in.Body)
+	c, _, err := s.Store.AddRepoCandidate(r.Context(), r.PathValue("id"), in.RepoID, in.Title, in.Body)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -100,9 +102,17 @@ func (s *Server) updateCandidate(w http.ResponseWriter, r *http.Request) {
 		Title string `json:"title"`
 		Body  string `json:"body"`
 		State string `json:"state"`
+		// RepoID, when given, moves the candidate to that repository of its project ("" = the project as a whole).
+		RepoID *string `json:"repo_id"`
 	}
 	if !readJSON(w, r, &in) {
 		return
+	}
+	if in.RepoID != nil {
+		if err := s.Store.SetCandidateRepo(r.Context(), r.PathValue("id"), *in.RepoID); err != nil {
+			writeErr(w, err)
+			return
+		}
 	}
 	c, err := s.Store.UpdateCandidate(r.Context(), r.PathValue("id"), in.Title, in.Body, in.State)
 	if err != nil {
@@ -183,6 +193,8 @@ func (s *Server) instruct(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Text   string   `json:"text"`
 		Images []string `json:"images"`
+		// RepoID is the repository of the project the instruction is given in; empty = the project as a whole.
+		RepoID string `json:"repo_id"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -201,20 +213,26 @@ func (s *Server) instruct(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	envName := ""
-	if p.EnvID != "" {
-		envs, _, err := s.Store.Routing(r.Context())
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
-		for _, e := range envs {
-			if e.ID == p.EnvID {
-				envName = e.Name
-			}
+	var repo *store.Repo
+	for i := range p.Repos {
+		if in.RepoID != "" && p.Repos[i].ID == in.RepoID {
+			repo = &p.Repos[i]
 		}
 	}
-	ev, _, err := s.Store.AddEvent(r.Context(), "", store.ChannelManual, store.SenderSelf, projectInstruction(p, envName, in.Text), "")
+	if in.RepoID != "" && repo == nil {
+		writeErr(w, fmt.Errorf("%w: the project has no such repository", store.ErrBadInput))
+		return
+	}
+	envs, _, err := s.Store.Routing(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	envNames := map[string]string{}
+	for _, e := range envs {
+		envNames[e.ID] = e.Name
+	}
+	ev, err := s.Store.AddRepoEvent(r.Context(), store.ChannelManual, store.SenderSelf, projectInstruction(p, repo, envNames, in.Text), "", in.RepoID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -243,7 +261,7 @@ func (s *Server) instruct(w http.ResponseWriter, r *http.Request) {
 		if n > 1 {
 			t = fmt.Sprintf("%s (%d)", t, n)
 		}
-		c, added, err := s.Store.AddCandidate(r.Context(), p.ID, t, body)
+		c, added, err := s.Store.AddRepoCandidate(r.Context(), p.ID, in.RepoID, t, body)
 		if err != nil {
 			slog.Warn("list an instruction on its project", "project", p.ID, "event", ev.ID, "err", err)
 			break
@@ -264,20 +282,47 @@ func (s *Server) instruct(w http.ResponseWriter, r *http.Request) {
 
 // projectInstruction writes the request that an instruction in a project's screen becomes: the project's
 // facts first, then what the user asked for.
-func projectInstruction(p store.Project, envName, text string) string {
+//
+// Given in one of the project's repositories (repo), it is about that repository: its place and environment
+// are the ones written, and only its candidates are listed. envNames are the environments' names by id.
+func projectInstruction(p store.Project, repo *store.Repo, envNames map[string]string, text string) string {
 	var b strings.Builder
 	b.WriteString("プロジェクト「" + p.Name + "」の画面からの指示です。")
 	if p.Description != "" {
 		b.WriteString("\n説明: " + p.Description)
 	}
-	if p.Repo != "" {
-		b.WriteString("\nrepo: " + p.Repo)
+	path, env := p.Repo, envNames[p.EnvID]
+	if repo != nil {
+		path, env = repo.Path, envNames[repo.EnvID]
+		b.WriteString("\nこの指示はリポジトリ「" + repo.Name + "」の中で出されました。このリポジトリでの作業として扱ってください。")
+		if repo.Description != "" {
+			b.WriteString("\nリポジトリの説明: " + repo.Description)
+		}
 	}
-	if envName != "" {
-		b.WriteString("\nenvironment: " + envName)
+	if path != "" {
+		b.WriteString("\nrepo: " + path)
+	}
+	if env != "" {
+		b.WriteString("\nenvironment: " + env)
+	}
+	if repo == nil && len(p.Repos) > 1 {
+		b.WriteString("\nこのプロジェクトのリポジトリ:")
+		for _, r := range p.Repos {
+			line := "\n- " + r.Name + ": " + r.Path
+			if e := envNames[r.EnvID]; e != "" {
+				line += "（environment: " + e + "）"
+			}
+			if r.Description != "" {
+				line += " — " + r.Description
+			}
+			b.WriteString(line)
+		}
 	}
 	var cands []string
 	for _, c := range p.Candidates {
+		if repo != nil && c.RepoID != repo.ID {
+			continue
+		}
 		if c.State == store.CandidateOpen || c.State == store.CandidateStarted {
 			line := "- " + c.Title + "（" + c.State + "）"
 			if c.Body != "" {
@@ -328,7 +373,7 @@ func (s *Server) saveNavOrder(w http.ResponseWriter, r *http.Request) {
 // projectActivity lists the AI's work on the project's tasks: steps running, waiting, failed or waiting
 // for approval.
 func (s *Server) projectActivity(w http.ResponseWriter, r *http.Request) {
-	a, err := s.Store.ProjectActivity(r.Context(), r.PathValue("id"))
+	a, err := s.Store.ProjectActivityIn(r.Context(), r.PathValue("id"), repoFilter(r))
 	if err != nil {
 		writeErr(w, err)
 		return

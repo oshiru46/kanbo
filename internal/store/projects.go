@@ -22,8 +22,11 @@ type Project struct {
 	// EnvID is the environment the project's coding steps run in; empty leaves that to the rules.
 	EnvID string `json:"environment_id"`
 	// Kind is how the project's work is done (see ProjectKinds); it decides which tabs and panels the screen shows.
-	Kind       string      `json:"kind"`
-	CreatedAt  int64       `json:"created_at"`
+	Kind      string `json:"kind"`
+	CreatedAt int64  `json:"created_at"`
+	// Repos are the project's repositories, the first being the one Repo and EnvID tell (see repos.go).
+	// Ignored when the project is saved: they are changed one by one.
+	Repos      []Repo      `json:"repos"`
 	Candidates []Candidate `json:"candidates"`
 }
 
@@ -48,6 +51,8 @@ type Candidate struct {
 	// TaskState is the current state of that task ("" when there is none, or it is gone); the screen shows it
 	// the way the task screen does.
 	TaskState string `json:"task_state"`
+	// RepoID is the repository of the project the candidate is about; empty = the project as a whole.
+	RepoID    string `json:"repo_id"`
 	CreatedAt int64  `json:"created_at"`
 	UpdatedAt int64  `json:"updated_at"`
 }
@@ -62,7 +67,7 @@ const (
 const candidateQuery = `SELECT c.id, c.project_id, c.title, c.body, c.position, c.created_at, c.updated_at, c.state, c.event_id,
 	COALESCE(NULLIF(c.task_id,''), (SELECT e.task_id FROM events e WHERE e.id=c.event_id), '') AS task,
 	COALESCE((SELECT t.state FROM tasks t WHERE t.id=COALESCE(NULLIF(c.task_id,''), (SELECT e.task_id FROM events e WHERE e.id=c.event_id))), '') AS task_state,
-	COALESCE((SELECT e.state FROM events e WHERE e.id=c.event_id), '') AS event_state
+	COALESCE((SELECT e.state FROM events e WHERE e.id=c.event_id), '') AS event_state, c.repo_id
 	FROM candidates c`
 
 func scanCandidates(rows *sql.Rows) ([]Candidate, error) {
@@ -71,7 +76,7 @@ func scanCandidates(rows *sql.Rows) ([]Candidate, error) {
 	for rows.Next() {
 		var c Candidate
 		var stored, eventID, taskState, eventState string
-		if err := rows.Scan(&c.ID, &c.ProjectID, &c.Title, &c.Body, &c.Position, &c.CreatedAt, &c.UpdatedAt, &stored, &eventID, &c.TaskID, &taskState, &eventState); err != nil {
+		if err := rows.Scan(&c.ID, &c.ProjectID, &c.Title, &c.Body, &c.Position, &c.CreatedAt, &c.UpdatedAt, &stored, &eventID, &c.TaskID, &taskState, &eventState, &c.RepoID); err != nil {
 			return nil, err
 		}
 		c.TaskState = taskState
@@ -136,6 +141,9 @@ func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 			if out[i].Candidates, err = listCandidates(ctx, tx, out[i].ID); err != nil {
 				return err
 			}
+			if out[i].Repos, err = listRepos(ctx, tx, out[i].ID); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -163,18 +171,22 @@ func (s *Store) SaveProject(ctx context.Context, p Project) (Project, error) {
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if p.EnvID != "" {
-			if _, err := scanEnv(tx.QueryRowContext(ctx, `SELECT `+envCols+` FROM environments WHERE id=?`, p.EnvID)); err != nil {
-				return fmt.Errorf("%w: unknown environment", ErrBadInput)
-			}
+		if err := checkEnv(ctx, tx, p.EnvID); err != nil {
+			return err
 		}
 		if p.ID == "" {
 			if p.Kind == "" {
 				p.Kind = KindOther
 			}
 			p.ID, p.CreatedAt = newID("proj"), nowMS()
-			_, err := tx.ExecContext(ctx, `INSERT INTO projects(id,name,description,repo,env_id,kind,created_at) VALUES(?,?,?,?,?,?,?)`, p.ID, p.Name, p.Description, p.Repo, p.EnvID, p.Kind, p.CreatedAt)
+			if _, err := tx.ExecContext(ctx, `INSERT INTO projects(id,name,description,repo,env_id,kind,created_at) VALUES(?,?,?,?,?,?,?)`, p.ID, p.Name, p.Description, p.Repo, p.EnvID, p.Kind, p.CreatedAt); err != nil {
+				return err
+			}
 			p.Candidates = []Candidate{}
+			if err := setMainRepo(ctx, tx, p.ID, p.Repo, p.EnvID); err != nil {
+				return err
+			}
+			p.Repos, err = listRepos(ctx, tx, p.ID)
 			return err
 		}
 		res, err := tx.ExecContext(ctx, `UPDATE projects SET name=?, description=?, repo=?, env_id=?, kind=COALESCE(NULLIF(?,''),kind) WHERE id=?`, p.Name, p.Description, p.Repo, p.EnvID, p.Kind, p.ID) // no kind in the update (an older client): keep it
@@ -184,7 +196,13 @@ func (s *Store) SaveProject(ctx context.Context, p Project) (Project, error) {
 		if n, _ := res.RowsAffected(); n == 0 {
 			return ErrNotFound
 		}
-		if err := tx.QueryRowContext(ctx, `SELECT created_at, kind FROM projects WHERE id=?`, p.ID).Scan(&p.CreatedAt, &p.Kind); err != nil {
+		if err := setMainRepo(ctx, tx, p.ID, p.Repo, p.EnvID); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT created_at, kind, repo, env_id FROM projects WHERE id=?`, p.ID).Scan(&p.CreatedAt, &p.Kind, &p.Repo, &p.EnvID); err != nil {
+			return err
+		}
+		if p.Repos, err = listRepos(ctx, tx, p.ID); err != nil {
 			return err
 		}
 		p.Candidates, err = listCandidates(ctx, tx, p.ID)
@@ -193,7 +211,7 @@ func (s *Store) SaveProject(ctx context.Context, p Project) (Project, error) {
 	return p, err
 }
 
-// DeleteProject removes a project, its candidates and its artifacts. Tasks started from them stay.
+// DeleteProject removes a project, its repositories, candidates and artifacts. Tasks started from them stay.
 func (s *Store) DeleteProject(ctx context.Context, id string) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `DELETE FROM projects WHERE id=?`, id)
@@ -215,6 +233,15 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM nav_order WHERE item=?`, NavProject+id); err != nil {
 			return err
 		}
+		// Tasks and requests stay, no longer of any repository.
+		for _, table := range []string{"tasks", "events"} {
+			if _, err = tx.ExecContext(ctx, `UPDATE `+table+` SET repo_id='' WHERE repo_id IN (SELECT id FROM project_repos WHERE project_id=?)`, id); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.ExecContext(ctx, `DELETE FROM project_repos WHERE project_id=?`, id); err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM candidates WHERE project_id=?`, id)
 		return err
 	})
@@ -234,15 +261,20 @@ func cleanCandidate(title, body string) (string, string, error) {
 // AddCandidate puts a candidate at the end of the project's list. A candidate of the same title that is
 // already there is returned as it is (added false): asking twice must not list it twice.
 func (s *Store) AddCandidate(ctx context.Context, projectID, title, body string) (c Candidate, added bool, err error) {
+	return s.AddRepoCandidate(ctx, projectID, "", title, body)
+}
+
+// AddRepoCandidate is AddCandidate for one repository of the project (repoID; "" = the project as a whole).
+func (s *Store) AddRepoCandidate(ctx context.Context, projectID, repoID, title, body string) (c Candidate, added bool, err error) {
 	if title, body, err = cleanCandidate(title, body); err != nil {
 		return c, false, err
 	}
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
-		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM projects WHERE id=?`, projectID).Scan(&n); err != nil {
+		if err := projectExists(ctx, tx, projectID); err != nil {
 			return err
-		} else if n == 0 {
-			return ErrNotFound
+		}
+		if err := checkRepo(ctx, tx, projectID, repoID); err != nil {
+			return err
 		}
 		var id string
 		switch err := tx.QueryRowContext(ctx, `SELECT id FROM candidates WHERE project_id=? AND title=? COLLATE NOCASE`, projectID, title).Scan(&id); {
@@ -253,8 +285,8 @@ func (s *Store) AddCandidate(ctx context.Context, projectID, title, body string)
 			return err
 		}
 		id, now := newID("cand"), nowMS()
-		if _, err := tx.ExecContext(ctx, `INSERT INTO candidates(id,project_id,title,body,state,position,created_at,updated_at)
-			VALUES(?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM candidates WHERE project_id=?),?,?)`, id, projectID, title, body, CandidateOpen, projectID, now, now); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO candidates(id,project_id,title,body,state,position,created_at,updated_at,repo_id)
+			VALUES(?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM candidates WHERE project_id=?),?,?,?)`, id, projectID, title, body, CandidateOpen, projectID, now, now, repoID); err != nil {
 			return err
 		}
 		added = true
@@ -346,6 +378,34 @@ func (s *Store) StartCandidate(ctx context.Context, id, eventID, taskID string) 
 			return fmt.Errorf("%w: the candidate was started already", ErrBadState)
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE candidates SET state=?, event_id=?, task_id=?, updated_at=? WHERE id=?`, CandidateOpen, eventID, taskID, nowMS(), id)
+		return err
+	})
+}
+
+// ListCandidates returns a project's candidates in the user's order, narrowed to one repository by f.
+func (s *Store) ListCandidates(ctx context.Context, projectID string, f RepoFilter) ([]Candidate, error) {
+	if err := projectExists(ctx, s.db, projectID); err != nil {
+		return nil, err
+	}
+	cond, args := f.where("c.repo_id")
+	rows, err := s.db.QueryContext(ctx, candidateQuery+` WHERE c.project_id=?`+cond+` ORDER BY c.position, c.created_at`, append([]any{projectID}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	return scanCandidates(rows)
+}
+
+// SetCandidateRepo moves a candidate to one repository of its project ("" = the project as a whole).
+func (s *Store) SetCandidateRepo(ctx context.Context, id, repoID string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		c, err := getCandidate(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := checkRepo(ctx, tx, c.ProjectID, repoID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE candidates SET repo_id=?, updated_at=? WHERE id=?`, repoID, nowMS(), id)
 		return err
 	})
 }

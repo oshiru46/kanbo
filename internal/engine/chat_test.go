@@ -84,8 +84,45 @@ func TestChatInputLimits(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		hist = append(hist, store.ChatMessage{Who: store.ChatHuman, Text: strings.Repeat("あ", 5000)})
 	}
-	in, err := h.eng.chatInputFor(ctx, p, hist, "x")
+	in, err := h.eng.chatInputFor(ctx, p, "", hist, "x")
 	if err != nil || len(in.History) != maxChatHistory || len([]rune(in.History[0].Text)) > maxChatShown+1 {
 		t.Errorf("limits: %d %v", len(in.History), err)
+	}
+}
+
+// In a repository's conversation the secretary is told which repository it is about, and sees only that
+// conversation and that repository's candidates.
+func TestChatRepo(t *testing.T) {
+	h := newHarness(t, m{"reply": "API です"})
+	ctx := context.Background()
+	p, _ := h.st.SaveProject(ctx, store.Project{Name: "Big"})
+	api, err := h.st.SaveRepo(ctx, store.Repo{ProjectID: p.ID, Path: "/src/api", Description: "API サーバー"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.SaveRepo(ctx, store.Repo{ProjectID: p.ID, Path: "/src/web"}); err != nil {
+		t.Fatal(err)
+	}
+	h.st.AddRepoCandidate(ctx, p.ID, api.ID, "API の候補", "")
+	h.st.AddRepoCandidate(ctx, p.ID, "", "全体の候補", "")
+	h.st.AddChatMessage(ctx, p.ID, store.ChatHuman, "全体の話")
+	if _, err := h.eng.ChatRepo(ctx, p.ID, api.ID, "どう？"); err != nil {
+		t.Fatal(err)
+	}
+	var in chatInput
+	if err := json.Unmarshal([]byte(h.llm.calls[0].Input), &in); err != nil {
+		t.Fatal(err)
+	}
+	if in.Repository == nil || in.Repository.Name != "api" || in.Repository.Path != "/src/api" || in.Repository.Description != "API サーバー" {
+		t.Errorf("repository: %+v", in.Repository)
+	}
+	if len(in.Project.Repositories) != 2 || len(in.History) != 0 || len(in.Candidates) != 1 || in.Candidates[0].Title != "API の候補" {
+		t.Errorf("input: %+v", in)
+	}
+	if saved, _ := h.st.ListRepoChat(ctx, p.ID, store.OnlyRepo(api.ID), 0); len(saved) != 2 {
+		t.Errorf("saved: %+v", saved)
+	}
+	if _, err := h.eng.ChatRepo(ctx, p.ID, "repo_none", "x"); err == nil {
+		t.Error("a repository of no project must be refused")
 	}
 }
