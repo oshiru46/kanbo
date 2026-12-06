@@ -88,6 +88,8 @@ func (e *Engine) target(ctx context.Context, repo, envID, agent string) (t runTa
 	if !h.under(ctx, root, env.Workdirs) {
 		return t, "リポジトリ全体が、実行環境「" + env.Name + "」の作業してよいフォルダの外にあります"
 	}
+	// From here on, git there (and the agent) see the repository's settings with Kanbo's own for it on top.
+	h = e.forRepo(ctx, h, envID, repo, h.clean(root))
 	return runTarget{env: env, h: h, root: h.clean(root), agent: agent}, ""
 }
 
@@ -137,6 +139,9 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 		default:
 			say("herdr が見つからないため、画面なしで実行します")
 		}
+	}
+	if inHerdr != nil && h.gitConfig != "" {
+		say("herdr で動くエージェントには、Kanbo の git 設定（プロジェクトのリポジトリの設定）は渡りません。Kanbo 自身のコミットには使います")
 	}
 	lease := limit + 2*time.Minute
 	for _, o := range ops {
@@ -311,7 +316,8 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	timedOut := false
 	err = e.traced(ctx, "run", "", st.TaskID, t.agent, in, &out, limit, func(ctx context.Context, in string) (llm.Response, error) {
 		resp, err := e.Coder.Code(ctx, llm.CodeRequest{Request: llm.Request{System: codePrompt, Input: in, Schema: codeSchema, Model: t.agent},
-			Dir: wt, Distro: h.distro, AllowShell: t.env.AllowShell, AllowWeb: t.env.AllowWeb, Native: t.env.Native, Progress: say, Herdr: inHerdr})
+			Dir: wt, Distro: h.distro, AllowShell: t.env.AllowShell, AllowWeb: t.env.AllowWeb, Native: t.env.Native, Progress: say, Herdr: inHerdr,
+			Env: h.gitEnv()})
 		timedOut = err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)
 		return resp, err
 	})

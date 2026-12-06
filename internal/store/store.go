@@ -370,6 +370,8 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"candidates", "repo_id", "TEXT NOT NULL DEFAULT ''"},
 	{"project_chat", "repo_id", "TEXT NOT NULL DEFAULT ''"},
 	{"artifacts", "repo_id", "TEXT NOT NULL DEFAULT ''"},
+	// Git settings of Kanbo's own for the repository, as JSON (see gitconfig.go).
+	{"project_repos", "git_config", "TEXT NOT NULL DEFAULT '[]'"},
 }
 
 func migrate(db *sql.DB) error {

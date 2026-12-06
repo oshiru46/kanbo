@@ -80,6 +80,9 @@ type Server struct {
 	Chat func(ctx context.Context, projectID, repoID, text string) (store.ChatMessage, error)
 	// Worktrees lists a repository's worktrees; nil where steps are not run.
 	Worktrees Worktrees
+	// GitConfigs says what git takes a repository's settings to be, with Kanbo's own on top; nil where steps
+	// are not run.
+	GitConfigs GitConfigs
 	// Restart asks Kanbo to start again from its executable once no work is running; nil where it cannot.
 	Restart func()
 	// Categories are the kinds of work a step can have, for the graph's filter.

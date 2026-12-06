@@ -30,6 +30,9 @@ type Repo struct {
 	Description string `json:"description"`
 	Position    int    `json:"position"`
 	CreatedAt   int64  `json:"created_at"`
+	// GitConfig are git settings of Kanbo's own for the repository, on top of its own (see gitconfig.go).
+	// Ignored when the repository is saved: SetRepoGitConfig changes them.
+	GitConfig []GitSetting `json:"git_config"`
 }
 
 const (
@@ -61,23 +64,30 @@ func (f RepoFilter) where(col string) (string, []any) {
 
 func (f RepoFilter) keeps(repoID string) bool { return f.All || f.ID == repoID }
 
-const repoCols = `id,project_id,name,path,env_id,description,position,created_at`
+// repoCols are the columns a repository is written with; repoSelect those it is read with. Its git settings
+// are changed on their own (see gitconfig.go), so that saving the rest never touches them.
+const (
+	repoCols   = `id,project_id,name,path,env_id,description,position,created_at`
+	repoSelect = repoCols + `,git_config`
+)
 
 func scanRepos(rows *sql.Rows) ([]Repo, error) {
 	defer rows.Close()
 	out := []Repo{}
 	for rows.Next() {
 		var r Repo
-		if err := rows.Scan(&r.ID, &r.ProjectID, &r.Name, &r.Path, &r.EnvID, &r.Description, &r.Position, &r.CreatedAt); err != nil {
+		var git string
+		if err := rows.Scan(&r.ID, &r.ProjectID, &r.Name, &r.Path, &r.EnvID, &r.Description, &r.Position, &r.CreatedAt, &git); err != nil {
 			return nil, err
 		}
+		r.GitConfig = parseGitConfig(git)
 		out = append(out, r)
 	}
 	return out, rows.Err()
 }
 
 func listRepos(ctx context.Context, q querier, projectID string) ([]Repo, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+repoCols+` FROM project_repos WHERE project_id=? ORDER BY position, created_at`, projectID)
+	rows, err := q.QueryContext(ctx, `SELECT `+repoSelect+` FROM project_repos WHERE project_id=? ORDER BY position, created_at`, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +95,7 @@ func listRepos(ctx context.Context, q querier, projectID string) ([]Repo, error)
 }
 
 func getRepo(ctx context.Context, q querier, id string) (Repo, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+repoCols+` FROM project_repos WHERE id=?`, id)
+	rows, err := q.QueryContext(ctx, `SELECT `+repoSelect+` FROM project_repos WHERE id=?`, id)
 	if err != nil {
 		return Repo{}, err
 	}
@@ -198,7 +208,11 @@ func (s *Store) SaveRepo(ctx context.Context, r Repo) (Repo, error) {
 			r.Name, r.Path, r.EnvID, r.Description, r.ID); err != nil {
 			return err
 		}
-		return syncProjectRepo(ctx, tx, r.ProjectID)
+		if err := syncProjectRepo(ctx, tx, r.ProjectID); err != nil {
+			return err
+		}
+		r, err = getRepo(ctx, tx, r.ID) // as stored, with the git settings it has
+		return err
 	})
 	return r, err
 }

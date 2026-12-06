@@ -1151,6 +1151,8 @@ $('#projectList').addEventListener('input', e => {
   if (tk) { chatDraft[tk.closest('[data-pc]').dataset.pc] = tk.value; return; }
   const pa = e.target.closest('[data-pc-answer]'), pd = e.target.closest('[data-pc-draft]');
   if (pa || pd) { const tid = e.target.closest('[data-pc]').dataset.pc, dr = inlineDraft[tid] || (inlineDraft[tid] = { answer: '', draft: null }); if (pa) dr.answer = pa.value; else dr.draft = pd.value; return; }
+  const gc = e.target.closest('[data-gitcfg-text]');
+  if (gc) { gitCfgOf(gc.closest('[data-gitcfg]').dataset.gitcfg).draft = gc.value; return; }
   const t = e.target.closest('[data-chat-text]');
   if (t) chatOf(t.closest('[data-project]').dataset.project).draft = t.value;
 });
@@ -1279,7 +1281,43 @@ function projectSettings(p) {
     <label>リポジトリの場所<input type="text" data-p="repo" value="${esc(p.repo)}" placeholder="例：D:\\workspace\\kanbo（WSL の環境なら /home/you/src/kanbo）"></label>
     <label>実行環境<select data-p="environment_id"><option value="">ルールと既定に任せる</option>${projectData.environments.map(e => `<option value="${esc(e.id)}" ${e.id === p.environment_id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select></label>
     <label>説明<textarea data-p="description" maxlength="2000" style="min-height:60px" placeholder="何のプロジェクトか。秘書が依頼を読むときの手がかりになります">${esc(p.description)}</textarea></label>
+  </div>${(p.repos || []).map(gitConfigCard).join('')}`;
+}
+// Kanbo's own git settings of a repository (PUT/GET /api/repos/{id}/git-config): one "key=value" a line, on top
+// of the repository's own settings, for the git Kanbo starts there and for the agent. gitCfg keeps, per
+// repository, what is being typed (draft, null: the saved settings) and what git was last found to use (view).
+const gitCfg = {};
+const gitCfgOf = id => gitCfg[id] || (gitCfg[id] = { draft: null, view: null, loading: false });
+const gitCfgText = list => (list || []).map(s => s.key + '=' + s.value).join('\n');
+function gitConfigCard(r) {
+  const g = gitCfgOf(r.id), v = g.view;
+  const values = v && v.available ? `<table class="gitvals" style="width:100%;border-collapse:collapse;font-size:12px;margin-top:6px"><tr><th style="text-align:left">キー</th><th style="text-align:left">有効な値</th><th style="text-align:left">どこから</th></tr>${v.values.map(x => `<tr><td><code>${esc(x.key)}</code></td><td style="overflow-wrap:anywhere">${x.set ? `<code>${esc(x.value)}</code>` : '<small>（未設定）</small>'}</td><td style="overflow-wrap:anywhere"><small>${x.kanbo ? '<b>Kanbo の設定</b>' : esc(x.origin.replace(/^file:/, ''))}</small></td></tr>`).join('')}</table>
+      <small>git ${esc(v.git_version)}・実行環境「${esc(v.environment)}」で、Kanbo が git を動かすときと同じ条件で確かめた値です。</small>` : v ? `<small>${esc(v.note)}</small>` : '';
+  return `<div class="envcard" style="max-width:760px;margin-top:12px" data-gitcfg="${esc(r.id)}">
+    <div class="row"><b style="flex:1;min-width:0">Kanbo の git 設定：${esc(r.name)}</b><small style="overflow-wrap:anywhere"><code>${esc(r.path)}</code></small></div>
+    <small class="body">Kanbo がこのリポジトリで動かす git（コミット・マージなど）と、作業するエージェントが動かす git にだけ効く設定です。リポジトリで有効な設定（system / global / local）はそのまま引き継ぎ、ここに書いたキーだけを上書きします。空なら何も変えません。リポジトリやあなたの設定ファイルは書き換えません。1行に1つ、<code>キー=値</code> の形で書きます。</small>
+    <textarea data-gitcfg-text spellcheck="false" style="min-height:70px;font-family:ui-monospace,monospace" placeholder="例：&#10;gpg.format=ssh&#10;user.signingkey=…&#10;gpg.ssh.program=…">${esc(g.draft ?? gitCfgText(r.git_config))}</textarea>
+    <div class="row"><button class="primary" data-gitcfg-save>保存</button><button data-gitcfg-check ${g.loading ? 'disabled' : ''}>${g.loading ? '確かめています…' : 'いま有効な値を見る'}</button>${g.draft !== null ? '<small>未保存の変更があります</small>' : ''}</div>
+    ${v && v.notes && v.notes.length ? v.notes.map(n => `<small style="display:block;color:var(--warn,#b45309)">${esc(n)}</small>`).join('') : ''}
+    ${values}
   </div>`;
+}
+// parseGitCfg reads the box: empty lines and lines starting with # are left out; a line without "=" is refused.
+function parseGitCfg(text) {
+  const out = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const i = line.indexOf('=');
+    if (i < 0) throw new Error(`「${line}」：キー=値 の形で書いてください`);
+    out.push({ key: line.slice(0, i).trim(), value: line.slice(i + 1).trim() });
+  }
+  return out;
+}
+function checkGitCfg(id) {
+  const g = gitCfgOf(id);
+  g.loading = true; renderProjects();
+  return api('GET', '/api/repos/' + encodeURIComponent(id) + '/git-config').then(r => { g.view = r.git_config; }, showError).finally(() => { g.loading = false; renderProjects(); });
 }
 function projectCandidates(p) {
   // A finished candidate whose work still waits on its branch stays in sight: its merge button must not be folded away.
@@ -1667,6 +1705,19 @@ $('#projectList').addEventListener('click', e => {
   if (has('[data-chat-close]')) { chatOf(id).open = false; return renderProjects(); }
   if (has('[data-chat-clear]')) {
     return api('DELETE', url + '/chat', {}).then(() => { const c = chatOf(id); c.messages = []; c.error = ''; renderProjects(); }).catch(showError);
+  }
+  {
+    const gc = has('[data-gitcfg]');
+    if (gc && has('[data-gitcfg-check]')) return checkGitCfg(gc.dataset.gitcfg);
+    if (gc && has('[data-gitcfg-save]')) {
+      const rid = gc.dataset.gitcfg, g = gitCfgOf(rid);
+      let settings;
+      try { settings = parseGitCfg(gc.querySelector('[data-gitcfg-text]').value); } catch (err) { return showError(err); }
+      showError(null);
+      return api('PUT', '/api/repos/' + encodeURIComponent(rid) + '/git-config', { settings })
+        .then(r => { g.draft = null; g.view = r.git_config; return loadProjects(); }).catch(showError);
+    }
+    if (gc) return;
   }
   if (has('[data-project-save]')) {
     const v = {};
