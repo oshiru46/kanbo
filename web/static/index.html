@@ -185,7 +185,7 @@ button.dvrepo{cursor:pointer}.dvrepo.off{opacity:.4}
 .dvtl .sg.wait::before{display:none}
 .dvtl .sg.ro{background:color-mix(in srgb,var(--c) 10%,var(--bg));border:1.5px dotted var(--c);border-radius:5px}
 .dvtl .sg.fail{background:color-mix(in srgb,var(--c) 30%,var(--bg));border-bottom:3px solid var(--bad)}
-.dvtl .sg+.sg{box-shadow:inset 0 -1px 0 color-mix(in srgb,var(--text) 25%,transparent)}
+.dvtl .sg+.sg{box-shadow:inset 0 1px 0color-mix(in srgb,var(--text) 25%,transparent)}
 .dvtl .blabel{position:relative;z-index:1;padding:2px 4px 2px 7px;font-size:11px;line-height:1.3;font-weight:600;word-break:break-all;color:var(--text)}
 .dvtl .blabel small{display:block;font-weight:400;font-size:10px}
 .dvtl .tlfoot{flex:none;padding:6px 12px;border-top:1px solid var(--line);font-size:11px;color:var(--muted);background:var(--panel)}
@@ -1293,7 +1293,7 @@ function projectCandidates(p) {
 // ---- the development screen (a project of the kind 「開発」 with a repository) ----
 // Left: the project's repositories, each with its sessions (a session is a task; "↪" lists one of another
 // repository that also worked here). Middle: the conversation of the chosen session, answered and continued
-// as on the project screen. Right: a timeline, the newest at the top: a band per session, a part of it per
+// as on the project screen. Right: a timeline, the oldest at the top and now at the bottom: a band per session, a part of it per
 // step, coloured by the step's repository. The data is GET /api/projects/{id}/dev; the worktrees are asked
 // for (they run git) only when the screen is opened and when the human asks for them.
 const DEV_COLORS = ['#7c6cf0', '#2e9fd8', '#e0884a', '#33b072', '#d9579a', '#b8a020', '#6f98b4', '#a1887f'];
@@ -1399,10 +1399,11 @@ function devConv(p, s, v) {
       <button class="primary" data-pc-talk-send ${can && !sending ? '' : 'disabled'}>${sending ? '送信中…' : '送信'}</button></div>
       <small>このタスクの秘書に届きます。作業が要るときは、新しいステップとして足されます（動いているエージェントには届きません）。</small></div></section>`;
 }
-// The timeline: time runs down from now at the top; sessions that overlap in time sit side by side.
+// The timeline: time runs down, the oldest at the top and now at the bottom (the pane opens scrolled to
+// its end); sessions that overlap in time sit side by side.
 function devTimeline(p, s, v) {
   const now = Date.now(), [, hours, pxh] = DEV_RANGE[s.range], PAD = 12, from = now - hours * 3600e3;
-  const y = t => PAD + (now - t) / 3600e3 * pxh;
+  const y = t => PAD + (t - from) / 3600e3 * pxh;
   const items = [];
   for (const x of v.sessions) {
     if (s.only && !x.repo_ids.includes(s.only)) continue;
@@ -1413,11 +1414,12 @@ function devTimeline(p, s, v) {
     if (end < from) continue;
     items.push({ x, steps, waiting, start: Math.max(start, from), end: Math.min(end, now) });
   }
-  // Lanes: the newest first, each band in the first lane free below the one above it.
+  // Lanes: the oldest first, each band in the first lane free below the one above it. A short band keeps
+  // its end where it ended and grows upwards, so none runs past the line of now.
   const minH = 18, gap = 6, lanes = [];
-  items.sort((a, b) => b.end - a.end);
+  for (const it of items) { const bottom = y(it.end); it.h = Math.max(minH, bottom - y(it.start)); it.top = bottom - it.h; }
+  items.sort((a, b) => a.top - b.top);
   for (const it of items) {
-    it.top = y(it.end); it.h = Math.max(minH, y(it.start) - it.top);
     let l = lanes.findIndex(bottom => bottom + gap <= it.top);
     if (l < 0) { l = lanes.length; lanes.push(0); }
     lanes[l] = it.top + it.h; it.lane = l;
@@ -1425,7 +1427,7 @@ function devTimeline(p, s, v) {
   const n = Math.max(1, lanes.length), height = PAD * 2 + hours * pxh;
   const bands = items.map(it => {
     const x = it.x, [label] = DEV_STATUS[x.status] || [x.status];
-    const seg = (cls, a, b, c) => { const top = Math.max(0, y(b) - it.top), bot = Math.min(it.h, y(a) - it.top); return bot - top < 1 ? '' : `<div class="sg ${cls}" style="top:${top}px;height:${bot - top}px${c ? ';--c:' + c : ''}"></div>`; };
+    const seg = (cls, a, b, c) => { const top = Math.max(0, y(a) - it.top), bot = Math.min(it.h, y(b) - it.top); return bot - top < 1 ? '' : `<div class="sg ${cls}" style="top:${top}px;height:${bot - top}px${c ? ';--c:' + c : ''}"></div>`; };
     const parts = it.steps.map(st => seg(st.state === 'running' ? 'live' : st.state === 'failed' ? 'fail' : st.can_change_files ? 'run' : 'ro', Math.max(st.started_at, it.start), Math.min(st.finished_at || now, it.end), devColor(v, st.repo_id))).join('');
     const lastEnd = Math.max(0, ...it.steps.map(st => st.finished_at || now));
     const wait = it.waiting ? seg('wait', Math.max(lastEnd || it.start, it.start), it.end) : '';
@@ -1448,10 +1450,10 @@ function devTimeline(p, s, v) {
   const chips = v.repos.map(r => `<button class="dvrepo ${s.only && s.only !== r.id || !s.only && !active.has(r.id) ? 'off' : ''}" style="--c:${devColor(v, r.id)}" data-dev-only="${esc(r.id)}" title="${s.only === r.id ? '絞り込みを外す' : `${esc(r.name)} のセッションだけにする`}${active.has(r.id) || s.only ? '' : '（この期間は動きなし）'}">${esc(r.name)}</button>`).join('');
   return `<section class="dvtl">
     <div class="tlhead"><div class="row" style="gap:6px;flex-wrap:nowrap"><h2 style="margin:0;flex:1">タイムライン</h2><span class="dvseg">${seg}</span></div>
-      <div class="row" style="margin-top:4px"><small style="flex:1">↑ 新しい · 帯＝セッション、色＝リポジトリ</small></div>
+      <div class="row" style="margin-top:4px"><small style="flex:1">↓ 新しい · 帯＝セッション、色＝リポジトリ</small></div>
       <div class="chips">${chips}</div></div>
-    <div class="tlscroll" data-keep-scroll="tl:${s.range}"><div class="tlcanvas" style="height:${height}px">${ticks}
-      <div class="nowline" style="top:${PAD}px"><span>${hm(now)}</span></div>
+    <div class="tlscroll" data-keep-scroll="tl:${s.range}" data-stick-end><div class="tlcanvas" style="height:${height}px">${ticks}
+      <div class="nowline" style="top:${height - PAD}px"><span>${hm(now)}</span></div>
       <div class="lanes">${bands}</div>
       ${items.length ? '' : `<div class="empty" style="position:absolute;left:50px;right:8px;top:30px">この${DEV_RANGE[s.range][0]}に動いたセッションはありません。</div>`}</div></div>
     <div class="tlfoot"><span class="k" style="margin-left:0;background:color-mix(in srgb,${DEV_COLORS[0]} 40%,var(--bg))"></span>ステップ<span class="k" style="background:repeating-linear-gradient(135deg,color-mix(in srgb,${DEV_COLORS[0]} 48%,var(--bg)) 0 3px,transparent 3px 6px)"></span>動作中<span class="k" style="border:1.5px dashed var(--warn)"></span>入力待ち<br><span class="k" style="margin-left:0;border:1.5px dotted var(--muted)"></span>読むだけ<span class="k" style="border-bottom:3px solid var(--bad);background:var(--line)"></span>失敗</div></section>`;
