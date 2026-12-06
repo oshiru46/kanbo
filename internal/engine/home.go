@@ -30,9 +30,19 @@ func homeBranch(ctx context.Context, h host, env store.Environment, root string)
 
 func (h host) sameDir(a, b string) bool {
 	if h.local() {
-		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+		return strings.EqualFold(realPath(a), realPath(b))
 	}
 	return strings.TrimRight(a, "/") == strings.TrimRight(b, "/")
+}
+
+// realPath is a folder of this machine under the name it really has. The same folder can be written in
+// more than one way (through a link, or with a short name such as RUNNER~1 on Windows), and git prints
+// the real one: paths are compared in that form.
+func realPath(p string) string {
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return real
+	}
+	return filepath.Clean(p)
 }
 
 // checkedOutAt is the folder of the worktree (the repository's own folder included) that has the branch

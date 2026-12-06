@@ -144,7 +144,7 @@ func kanboKind(w *store.Worktree, h host, roots []string) {
 	}
 	in := false
 	for _, r := range roots {
-		if h.local() && store.Under(w.Path, r) || !h.local() && strings.HasPrefix(w.Path, strings.TrimRight(r, "/")+"/") {
+		if h.local() && store.Under(realPath(w.Path), realPath(r)) || !h.local() && strings.HasPrefix(w.Path, strings.TrimRight(r, "/")+"/") {
 			in = true
 		}
 	}
