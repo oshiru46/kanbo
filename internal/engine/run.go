@@ -5,6 +5,8 @@ import (
 	_ "embed"
 	"errors"
 	"log/slog"
+	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -166,6 +168,11 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	existed := verr == nil
 	h.removeAll(ctx, wt) // left behind by an attempt that was cut short
 	h.git(ctx, t.root, "worktree", "prune")
+	if existed {
+		if why := reclaimKept(ctx, h, t.root, branch, wt); why != "" {
+			return fail(why)
+		}
+	}
 	// Where the work starts, and so where it goes when it is done: what the repository has checked out, or
 	// the branch the environment keeps a home for (see home.go).
 	start, base := "HEAD", homeBranch(ctx, h, t.env, t.root)
@@ -311,8 +318,7 @@ func (e *Engine) run(ctx context.Context, st store.Step, t runTarget, input any,
 	// The pictures the agent took are for the human; the rest of its scratch folder is of no use any more.
 	shots := e.collectShots(bg, h, scratch, st.ID)
 	h.removeAll(bg, scratch)
-	// Never commit the folders the agent and Kanbo pass things through.
-	stage := []string{"add", "-A", "--", ".", ":(exclude)" + scratchDir, ":(exclude).kanbo-step"}
+	stage := stageAll
 	if resolving {
 		// A merge that was not settled is given up as a whole: half of one must never be committed.
 		why := ""
@@ -491,4 +497,48 @@ func stepBegan(ctx context.Context, h host, wt, head, stepID string) (began stri
 	}
 	older, _ := h.git(ctx, wt, "log", "-1", "--format=%H", "--fixed-strings", "--grep="+mark, began)
 	return began, older != ""
+}
+
+// stageAll stages a step's changes. Never commit the folders the agent and Kanbo pass things through.
+var stageAll = []string{"add", "-A", "--", ".", ":(exclude)" + scratchDir, ":(exclude).kanbo-step"}
+
+// reclaimKept takes back the folder an earlier step left behind when its commit failed (1Password locked,
+// say). That folder still has the work branch checked out, with the step's changes in it: while it is there,
+// no step can work on the branch again and it cannot be merged, so "やり直す" could only fail the same way.
+// Doing the work again is the human saying the cause is gone: the changes are committed now, as they would
+// have been then (with the user's own signing settings), and the folder goes. A folder that is not one of
+// Kanbo's (beside wt) is left alone. It returns why it could not, in words; "" when nothing stands in the way.
+func reclaimKept(ctx context.Context, h host, root, branch, wt string) string {
+	parent := path.Dir(wt)
+	if h.local() {
+		parent = filepath.Dir(wt)
+	}
+	list, _ := h.git(ctx, root, "worktree", "list", "--porcelain")
+	dir, kept := "", ""
+	for _, line := range strings.Split(list, "\n") {
+		line = strings.TrimSpace(line)
+		if p, ok := strings.CutPrefix(line, "worktree "); ok {
+			dir = h.clean(p)
+		} else if line == "branch refs/heads/"+branch {
+			kept = dir
+			break
+		}
+	}
+	if kept == "" || !h.under(ctx, kept, []string{parent}) {
+		return ""
+	}
+	if _, err := h.git(ctx, kept, stageAll...); err != nil {
+		return "前回コミットできなかった変更（" + kept + "）を記録できませんでした（" + err.Error() + "）。変更はそのフォルダに残しています"
+	}
+	if staged, _ := h.git(ctx, kept, "diff", "--cached", "--name-only"); staged != "" {
+		if _, err := h.git(ctx, kept, "commit", "--no-verify", "-m", "前回コミットできなかった変更を記録"); err != nil {
+			return "前回コミットできなかった変更（" + kept + "）を、もう一度コミットしようとしましたが失敗しました（" + err.Error() + "）。変更はそのフォルダに残しています"
+		}
+	}
+	if _, err := h.git(ctx, root, "worktree", "remove", "--force", kept); err != nil {
+		slog.Warn("remove kept worktree", "dir", kept, "err", err)
+	}
+	h.removeAll(ctx, kept)
+	h.git(ctx, root, "worktree", "prune")
+	return ""
 }

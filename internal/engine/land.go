@@ -346,10 +346,11 @@ func (e *Engine) Discard(ctx context.Context, taskID string) error {
 // landFinished is called when all parts of a round are over, before the answer is written. It takes the
 // round's work in when every part succeeded, and says in words what became of the work either way, so the
 // answer can tell the human. It can be repeated: what is already settled is only reported again.
-func (e *Engine) landFinished(ctx context.Context, taskID string, steps []store.Step) (string, error) {
+// checkFail says that work of this task is held back because it failed its check before merging.
+func (e *Engine) landFinished(ctx context.Context, taskID string, steps []store.Step) (text string, checkFail bool, err error) {
 	open, err := e.Store.OpenBranchSteps(ctx, taskID)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if len(open) > 0 {
 		// A round that settles a conflict was asked for by the human, together with taking the work in:
@@ -371,11 +372,11 @@ func (e *Engine) landFinished(ctx context.Context, taskID string, steps []store.
 			err = nil // not taken in; the reason is on the steps
 		}
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	if steps, err = e.Store.ListSteps(ctx, taskID); err != nil {
-		return "", err
+		return "", false, err
 	}
 	var lines []string
 	seen := map[string]bool{}
@@ -383,6 +384,7 @@ func (e *Engine) landFinished(ctx context.Context, taskID string, steps []store.
 		if st.Branch == "" || seen[st.Branch+"\n"+st.LandNote] {
 			continue
 		}
+		checkFail = checkFail || st.Landed == "" && strings.HasPrefix(st.LandNote, checkFailed)
 		seen[st.Branch+"\n"+st.LandNote] = true
 		line := "作業用ブランチ " + st.Branch + "：" + st.LandNote
 		if st.Landed == "" {
@@ -390,7 +392,7 @@ func (e *Engine) landFinished(ctx context.Context, taskID string, steps []store.
 		}
 		lines = append(lines, line)
 	}
-	return strings.Join(lines, "\n"), nil
+	return strings.Join(lines, "\n"), checkFail, nil
 }
 
 // openBranchHint ends the note of a work branch that is still waiting. It says where the buttons are (the

@@ -443,10 +443,15 @@ function past(tr) {
 }
 
 // Only a reply draft waits for the human's approval. Work without one finishes by itself (see SaveWorkResult).
-function renderReviewActions(t) {
+// A task saved before work to be done again always became a to-do (see SaveWorkResult) can wait here with
+// action_kind retry: "やり直す" comes first then, since approving would close the task with the work undone.
+function renderReviewActions(t, pc) {
   const note = t.user_action ? '<small>あなたの作業が残っています。</small>' : '';
-  return `<div class="row" style="margin-top:8px"><button class="primary" data-approve>返信案を承認して完了</button>${note}<small>承認しても送信はされません。</small></div>`;
+  const retry = reviewRetry(t, pc);
+  return `<div class="row" style="margin-top:8px">${retry}<button ${retry ? '' : 'class="primary" '}${pc ? 'data-pc-approve' : 'data-approve'}>返信案を承認して完了</button>${note}<small>承認しても送信はされません。</small></div>`;
 }
+const reviewRetry = (t, pc) => t.action_kind === 'retry'
+  ? `<button class="primary" ${pc ? 'data-pc-quick' : 'data-quick'}="${esc(TODO_ACTIONS.retry.main[1])}">${esc(TODO_ACTIONS.retry.main[0])}</button>` : '';
 
 // What the human can do with a to-do, by the kind the secretary named (store.Action*): one table, used by the
 // task screen and the project screen alike. A to-do without a kind (an older one, or one kept open only for its
@@ -921,7 +926,7 @@ function inlineBlockOf(tid) {
   } else if (t.state === 'awaiting_approval') {
     h = (t.summary ? `<div class="notice say" style="white-space:pre-wrap">${esc(t.summary)}</div>` : '') +
       (t.draft ? `<h3>返信案</h3><textarea data-pc-draft style="min-height:140px">${esc(dr.draft == null ? t.draft : dr.draft)}</textarea>
-      <div class="row" style="margin-top:8px"><button class="primary" data-pc-approve>返信案を承認して完了</button><small>承認しても送信はされません。</small></div>` : '');
+      ${renderReviewActions(t, true)}` : '');
   } else if (t.state === 'todo') {
     h = (t.summary ? `<div class="notice say" style="white-space:pre-wrap">${esc(t.summary)}</div>` : '') + todoActions(t, true);
   } else if (t.state === 'failed') {

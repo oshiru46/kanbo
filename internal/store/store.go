@@ -807,7 +807,8 @@ type WorkResult struct {
 // SaveWorkResult stores the secretary's output and hands the task to the human:
 // waiting_human when there is a question, awaiting_approval when there is a reply draft to accept.
 // With neither there is nothing for the human to decide: the task is done (a later instruction reopens it),
-// or a to-do when the secretary says work of the human's own remains or the work has to be done again.
+// or a to-do when the secretary says work of the human's own remains or offers its own buttons. Work that
+// has to be done again (ActionRetry) is a to-do even with a draft.
 // basedOn lists the source events the work read. If the task's sources changed in the meantime
 // (a message was added or split off), the result is kept as a previous result and the work is queued again.
 // A non-empty Title replaces the task's title, so it follows the task as messages are added.
@@ -854,7 +855,12 @@ func (s *Store) SaveWorkResult(ctx context.Context, id string, r WorkResult, bas
 			to, question = TaskTriaged, ""
 		} else if question != "" {
 			to = TaskWaitingHuman
-		} else if draft == "" && (r.UserAction || r.ActionKind == ActionRetry || r.ActionKind == ActionDo || due != "") {
+		} else if r.ActionKind == ActionRetry {
+			// Work that did not get through waits to be done again, also when a reply was drafted: approving
+			// that would close the task with the work undone, and the approval screen has no "やり直す".
+			to = TaskTodo
+		} else if draft == "" && (r.UserAction || r.ActionKind == ActionDo || len(r.ActionButtons) > 0 || due != "") {
+			// The secretary's own buttons are something to press: a task offering them is not closed unseen.
 			to = TaskTodo
 		} else if draft == "" {
 			to = TaskDone

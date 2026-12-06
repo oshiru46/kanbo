@@ -329,12 +329,17 @@ func (e *Engine) step(ctx context.Context, stepID string) error {
 		if err := e.Store.ExtendStepJob(ctx, st.ID, e.Now().Add(opTimeout+5*time.Minute)); err != nil {
 			return err
 		}
-		landed, err := e.landFinished(ctx, st.TaskID, steps)
+		landed, checkFail, err := e.landFinished(ctx, st.TaskID, steps)
 		if err != nil {
 			return err
 		}
 		if landed != "" {
-			inputs = append(inputs, stepResult{"変更のマージ（Kanbo が行った結果）", store.StepDone, landed, ""})
+			// Work that failed its check before merging is to be set right and done again, like a failed part.
+			state, why := store.StepDone, ""
+			if checkFail {
+				state, why = store.StepFailed, checkFailed
+			}
+			inputs = append(inputs, stepResult{"変更のマージ（Kanbo が行った結果）", state, landed, why})
 		}
 		out, err := e.answer(ctx, d, inputs)
 		if err != nil {
@@ -538,6 +543,32 @@ func actionOf(out workAnswer) (kind string, buttons []string) {
 	return kind, buttons
 }
 
+// settleAction makes what the secretary said the human is asked to do agree with the rest of its answer,
+// so that the screen never ends up without a button that fits:
+//   - retry: work of the human's own remains (setting things right), and there is no reply to approve: the
+//     work did not get through, and approving would close the task with it undone. What the draft said is
+//     kept in the research when there is nothing else there.
+//   - do: work of the human's own remains.
+//   - ack: nothing remains, so no buttons either.
+//   - choose without a question: the secretary's own buttons are the choices; with none, nothing was said.
+func settleAction(res *store.WorkResult) {
+	switch res.ActionKind {
+	case store.ActionRetry:
+		if res.Research == "" {
+			res.Research = res.Draft
+		}
+		res.UserAction, res.Draft = true, ""
+	case store.ActionDo:
+		res.UserAction = true
+	case store.ActionAck:
+		res.UserAction, res.ActionButtons = false, nil
+	case store.ActionChoose:
+		if res.Question == "" && len(res.ActionButtons) == 0 {
+			res.ActionKind = ""
+		}
+	}
+}
+
 // partFailed reports whether a part of the plan failed or was not run because one it needed failed.
 func partFailed(results []stepResult) bool {
 	for _, r := range results {
@@ -580,12 +611,7 @@ func (e *Engine) saveAnswer(ctx context.Context, taskID, stepID string, out work
 		}
 	}
 	res.ActionKind, res.ActionButtons = actionOf(out)
-	switch res.ActionKind {
-	case store.ActionRetry, store.ActionDo:
-		res.UserAction = true
-	case store.ActionAck:
-		res.UserAction = false
-	}
+	settleAction(&res)
 	// The model names dates; the margin before a hard deadline is arithmetic, so it is done here.
 	// Anything that is not a real date is dropped rather than stored.
 	reason := strings.TrimSpace(out.DueReason)

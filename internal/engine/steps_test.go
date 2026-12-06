@@ -215,6 +215,16 @@ func TestActionKind(t *testing.T) {
 			store.TaskTodo, store.ActionRetry, "1Password を解除した。やり直して|別の方法で|三つ目"},
 		{"unknown kind is not said", answer("whatever", true), store.TaskTodo, "", ""},
 		{"no kind, as before", answer("", false), store.TaskDone, "", ""},
+		// A reply drafted for work that did not get through must not take the task to approval: approving
+		// closes it, and the approval screen has no "やり直す" (the 1Password commit failure did just that).
+		{"retry outranks a draft", func() m {
+			out := answer("retry", false, "1Password を解除した。やり直して")
+			out["draft_reply"] = "コミットに失敗しました。"
+			return out
+		}(), store.TaskTodo, store.ActionRetry, "1Password を解除した。やり直して"},
+		{"choose without a question offers its buttons", answer("choose", false, "案A", "案B"), store.TaskTodo, store.ActionChoose, "案A|案B"},
+		{"choose without a question or buttons is not said", answer("choose", false), store.TaskDone, "", ""},
+		{"own buttons alone keep a to-do", answer("", false, "続きを進めて"), store.TaskTodo, "", "続きを進めて"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t, triageTask("用件"), c.out)
@@ -223,6 +233,9 @@ func TestActionKind(t *testing.T) {
 			task := h.onlyTask()
 			if task.State != c.state || task.ActionKind != c.kind || strings.Join(task.ActionButtons, "|") != c.buttons {
 				t.Fatalf("task: state %s kind %q buttons %q", task.State, task.ActionKind, task.ActionButtons)
+			}
+			if task.ActionKind == store.ActionRetry && (task.Draft != "" || !task.UserAction) {
+				t.Fatalf("a task to do again has no draft to approve and work left: %+v", task)
 			}
 		})
 	}

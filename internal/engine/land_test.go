@@ -208,12 +208,20 @@ func landingWith(t *testing.T, env *store.Environment, commands func(repo string
 
 // A check that fails before the merge keeps the work on its branch and says why; one that passes lets it in.
 func TestCheckBeforeMerge(t *testing.T) {
-	_, repo2, run2 := landingBefore(t, &store.Environment{}, "exit 7")
+	h2, repo2, run2 := landingBefore(t, &store.Environment{}, "exit 7")
 	if run2.Landed != "" || !strings.Contains(run2.LandNote, "マージ前の検査に失敗") || !strings.Contains(run2.LandNote, "終了コード 7") {
 		t.Fatalf("landed %q (%s)", run2.Landed, run2.LandNote)
 	}
 	if _, err := os.Stat(filepath.Join(repo2, "NOTES.md")); err == nil {
 		t.Errorf("failed check must not take the work in")
+	}
+	// Work that failed its check is to be set right and done again, whatever the secretary said: the answer
+	// is told so, and the task waits for "やり直す".
+	if fin := parseStepIn(t, h2.llm.calls[len(h2.llm.calls)-1]); len(fin.StepResults) != 2 || fin.StepResults[1].State != store.StepFailed {
+		t.Fatalf("step results given to the answer: %+v", fin.StepResults)
+	}
+	if task := h2.onlyTask(); task.State != store.TaskTodo || task.ActionKind != store.ActionRetry {
+		t.Fatalf("task after a failed check: state %s kind %q", task.State, task.ActionKind)
 	}
 
 	_, repo3, run3 := landingBefore(t, &store.Environment{}, "exit 0")
@@ -400,14 +408,14 @@ func TestOpenBranchHintMatchesList(t *testing.T) {
 	if len(openBranches(t, h)) != 1 {
 		t.Fatal("the branch must be listed")
 	}
-	text, err := h.eng.landFinished(ctx, run.TaskID, h.steps())
-	if err != nil || !strings.Contains(text, "マージ待ちの変更") {
-		t.Fatalf("open branch: %q, %v", text, err)
+	text, checkFail, err := h.eng.landFinished(ctx, run.TaskID, h.steps())
+	if err != nil || !strings.Contains(text, "マージ待ちの変更") || checkFail {
+		t.Fatalf("open branch: %q, %v (check failed: %v)", text, err, checkFail)
 	}
 	if err := h.eng.Discard(ctx, run.TaskID); err != nil {
 		t.Fatal(err)
 	}
-	text, err = h.eng.landFinished(ctx, run.TaskID, h.steps())
+	text, _, err = h.eng.landFinished(ctx, run.TaskID, h.steps())
 	if err != nil || strings.Contains(text, "マージ待ちの変更") || len(openBranches(t, h)) != 0 {
 		t.Errorf("settled branch: %q, %v", text, err)
 	}
