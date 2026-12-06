@@ -34,9 +34,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "artifact" {
 		os.Exit(artifactMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
-	// `kanbo sign` is started by git to have a commit of Kanbo's signed by the Kanbo that is running.
-	if len(os.Args) > 1 && os.Args[1] == "sign" {
-		os.Exit(signMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	// git starts this program to have a commit of Kanbo's signed by the Kanbo that is running.
+	if args, ok := signArgs(os.Args[1:]); ok {
+		os.Exit(signMain(args, os.Stdin, os.Stdout, os.Stderr))
 	}
 
 	port := flag.String("port", "8787", "port to listen on (loopback only)")

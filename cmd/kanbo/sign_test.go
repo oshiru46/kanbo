@@ -19,9 +19,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// git starts this test program as the one that signs (see TestSignCommand): then it is `kanbo sign`.
-	if os.Getenv("KANBO_TEST_AS_SIGN") == "1" {
-		os.Exit(signMain(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	// git starts this test program as the one that signs (see TestSignCommand), the way it starts kanbo.exe:
+	// what main does with those arguments is what happens here.
+	if args, ok := signArgs(os.Args[1:]); ok {
+		os.Exit(signMain(args, os.Stdin, os.Stdout, os.Stderr))
 	}
 	os.Exit(m.Run())
 }
@@ -79,7 +80,7 @@ func signCommand(t *testing.T, backend vault.Backend) {
 	signers := filepath.Join(t.TempDir(), "signers")
 	os.WriteFile(signers, []byte("kanbo@example.com "+c.Public+"\n"), 0o600)
 	// Nothing of the machine's own git settings: no signing of the user's, no other program.
-	base := append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "KANBO_TEST_AS_SIGN=1",
+	base := append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME=Kanbo", "GIT_AUTHOR_EMAIL=kanbo@example.com", "GIT_COMMITTER_NAME=Kanbo", "GIT_COMMITTER_EMAIL=kanbo@example.com")
 	git := func(env []string, args ...string) (string, error) {
 		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
