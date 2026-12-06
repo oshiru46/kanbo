@@ -8,6 +8,7 @@ import (
 
 // The conversation of a project's chat: what the user said there and what the secretary answered. It is kept
 // per project, so that it is still there when the page is opened again, and goes with the project.
+// The chat itself has been taken off the project screen; the table and what was said in it are kept.
 
 const (
 	ChatHuman     = "human"

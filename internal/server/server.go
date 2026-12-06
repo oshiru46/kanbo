@@ -2,7 +2,6 @@
 package server
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -75,8 +74,6 @@ type Server struct {
 	Branches Branches
 	// EnvTester tries out an execution environment; nil where steps are not run.
 	EnvTester EnvTester
-	// Chat answers a message in a project's chat and keeps the conversation; nil where the secretary is not running.
-	Chat func(ctx context.Context, projectID, text string) (store.ChatMessage, error)
 	// Restart asks Kanbo to start again from its executable once no work is running; nil where it cannot.
 	Restart func()
 	// Categories are the kinds of work a step can have, for the graph's filter.

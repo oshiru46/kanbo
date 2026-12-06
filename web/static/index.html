@@ -116,11 +116,10 @@ p.muted{margin:0 0 10px}
 .panel h3{margin:0 0 6px}
 .panel .li{display:flex;gap:8px;align-items:center;padding:3px 0;border-top:1px solid var(--line)}.panel .li:first-of-type{border-top:0}
 .board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}
-.dock{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 18px;margin-bottom:10px}
+.dock{margin-bottom:10px}
 .dock h3{margin:0}.dock form{margin:0;gap:6px}.dockhead{min-height:28px;margin-bottom:4px;flex-wrap:nowrap}.dockhead small{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dockhead button{padding:2px 8px;white-space:nowrap}
 .talk{margin:6px 0 8px;padding:6px 0 6px 10px;border-left:3px solid var(--accent)}.talk .dockhead{gap:6px}.talk .dlog{max-height:min(240px,30vh)}
-.docklog{max-height:min(150px,22vh);overflow:auto;margin-bottom:6px}.docklog .item{padding:6px 10px;margin-bottom:6px}.docklog .empty{padding:4px 0}
-@media(max-width:980px){.dock{grid-template-columns:minmax(0,1fr)}.board{grid-template-columns:1fr}}
+@media(max-width:980px){.board{grid-template-columns:1fr}}
 code{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:1px 5px}
 @media(max-width:980px){.settings{grid-template-columns:1fr}}
 @media(max-width:980px){#detail{overflow:visible}.dbody{overflow:visible}.dchat{position:sticky;bottom:0}body{height:auto}.shell{grid-template-columns:1fr}.pane{border-right:0;border-bottom:1px solid var(--line);overflow:visible}}
@@ -760,7 +759,6 @@ function showView(next, arg) {
   setWhere();
   renderRail();
   if (view === 'tasks') renderLists();
-  if (view === 'project' && curProject !== 'new') loadChat(curProject).catch(showError);
   (view === 'settings' ? (setTab === 'envs' ? loadEnvs() : setTab === 'memory' ? loadMemory() : setTab === 'vault' ? loadVault() : loadMeta()) : view === 'project' ? loadProjects() : refresh()).catch(showError);
 }
 $('#setTabs').addEventListener('click', e => { const b = e.target.closest('[data-settab]'); if (b) showView('settings', b.dataset.settab); });
@@ -1030,50 +1028,13 @@ function candidateCard(c, i, n) {
       ${c.task_id && openBranchOf(c.task_id) ? branchNotice(openBranchOf(c.task_id)) : ''}
     </div>`;
 }
-// The chat of each project: kept on the server; here only what is shown and the unsent text.
-const chatState = {};
-const chatOf = id => chatState[id] || (chatState[id] = { open: true, messages: [], sending: false, draft: '', error: '' });
-function chatBlock(p) {
-  const c = chatOf(p.id);
-  if (!c.open) return '<div class="row dockhead"><button data-chat-open>このプロジェクトについてAIと話す</button></div>';
-  const about = 'プロジェクトの説明と候補を踏まえて答えます。会話だけで、候補の追加や着手はしません。';
-  return `
-    <div class="row dockhead"><h3>チャット</h3><small title="${about}">${about}</small>
-      <button data-chat-clear ${c.messages.length && !c.sending ? '' : 'disabled'}>履歴を消す</button><button data-chat-close>閉じる</button></div>
-    <div data-chat-log class="docklog">
-      ${c.messages.map(m => `<div class="item" style="${m.who === 'human' ? 'margin-left:40px' : 'margin-right:40px'}"><small>${m.who === 'human' ? 'あなた' : '秘書'}</small><div style="white-space:pre-wrap">${esc(m.text)}</div></div>`).join('') || '<div class="empty">まだ会話はありません。</div>'}
-      ${c.sending ? '<div class="empty">考え中…</div>' : ''}
-    </div>
-    ${c.error ? `<div class="notice bad">${esc(c.error)}</div>` : ''}
-    <form data-chat-form class="row"><textarea data-chat-text maxlength="8000" style="min-height:44px;flex:1;width:auto" placeholder="質問や相談を書く（Ctrl+Enter で送信）" aria-label="チャットの発言" ${c.sending ? 'disabled' : ''}>${esc(c.draft)}</textarea>
-      <button class="primary" type="submit" ${c.sending ? 'disabled' : ''}>送信</button></form>`;
-}
-async function loadChat(id) {
-  const c = chatOf(id);
-  try { c.messages = (await api('GET', '/api/projects/' + encodeURIComponent(id) + '/chat')).messages; } catch (err) { c.error = String(err.message || err); }
-  renderProjects();
-}
-async function sendChat(id, text) {
-  const c = chatOf(id);
-  c.sending = true; c.error = ''; c.draft = '';
-  c.messages = [...c.messages, { who: 'human', text }];
-  renderProjects();
-  try { c.messages = (await api('POST', '/api/projects/' + encodeURIComponent(id) + '/chat', { text })).messages; }
-  catch (err) { const msg = String(err.message || err); await loadChat(id); c.error = msg; c.draft = text; }
-  c.sending = false;
-  renderProjects();
-  const log = document.querySelector('[data-project="' + CSS.escape(id) + '"] [data-chat-log]');
-  if (log) log.scrollTop = log.scrollHeight;
-}
 $('#projectList').addEventListener('input', e => {
   const it = e.target.closest('[data-instruct-text]');
   if (it) { instrOf(it.closest('[data-project]').dataset.project).draft = it.value; return; }
   const tk = e.target.closest('[data-pc-talk]');
   if (tk) { chatDraft[tk.closest('[data-pc]').dataset.pc] = tk.value; return; }
   const pa = e.target.closest('[data-pc-answer]'), pd = e.target.closest('[data-pc-draft]');
-  if (pa || pd) { const tid = e.target.closest('[data-pc]').dataset.pc, dr = inlineDraft[tid] || (inlineDraft[tid] = { answer: '', draft: null }); if (pa) dr.answer = pa.value; else dr.draft = pd.value; return; }
-  const t = e.target.closest('[data-chat-text]');
-  if (t) chatOf(t.closest('[data-project]').dataset.project).draft = t.value;
+  if (pa || pd) { const tid = e.target.closest('[data-pc]').dataset.pc, dr = inlineDraft[tid] || (inlineDraft[tid] = { answer: '', draft: null }); if (pa) dr.answer = pa.value; else dr.draft = pd.value; }
 });
 $('#projectList').addEventListener('keydown', e => {
   const ik = e.target.closest('[data-instruct-text]');
@@ -1081,16 +1042,14 @@ $('#projectList').addEventListener('keydown', e => {
   const pk = e.target.closest('[data-pc-answer]');
   if (pk && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); pk.closest('[data-pc]').querySelector('[data-pc-send]').click(); return; }
   const tk = e.target.closest('[data-pc-talk]');
-  if (tk && e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); tk.closest('[data-pc]').querySelector('[data-pc-talk-send]').click(); return; }
-  const t = e.target.closest('[data-chat-text]');
-  if (t && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); t.form.requestSubmit(); }
+  if (tk && e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); tk.closest('[data-pc]').querySelector('[data-pc-talk-send]').click(); }
 });
 // Instructions given in a project's screen: they go to the secretary as requests that carry the project.
 const instrState = {};
 const instrOf = id => instrState[id] || (instrState[id] = { draft: '', pics: [], sending: false, sent: false });
 function instructBlock(p) {
   const s = instrOf(p.id);
-  const about = 'プロジェクトの説明・リポジトリ・実行環境・候補を添えて、依頼として秘書に渡します。会話のチャットとは別で、タスクになります。';
+  const about = 'プロジェクトの説明・リポジトリ・実行環境・候補を添えて、依頼として秘書に渡します。タスクになります。';
   return `
     <div class="row dockhead"><h3>秘書に指示する</h3><small title="${about}">${about}</small></div>
     <form data-instruct-form>
@@ -1228,22 +1187,17 @@ function renderProjects() {
   $('#whereMeta').innerHTML = `<span class="pill">進め方：${esc(kind.label)}</span>${p.repo ? `<span class="pill" style="overflow:hidden;text-overflow:ellipsis">${esc(p.repo)}</span>` : ''}`;
   const html = `
     <div class="pscreen" data-project="${esc(p.id)}">
-      <div class="dock"><div>${instructBlock(p)}</div><div>${chatBlock(p)}</div></div>
+      <div class="dock">${instructBlock(p)}</div>
       <div class="tabs" style="padding-left:0;padding-right:0">${tabs.map(t => `<button data-ptab="${t}" class="${t === tab ? 'on' : ''}">${PTAB[t]}${t === 'candidates' ? `（${p.candidates.filter(c => c.state === 'open').length}）` : t === 'processing' && a.counts && (a.counts.running || a.counts.queued) ? `（${(a.counts.running || 0) + (a.counts.queued || 0)}）` : ''}</button>`).join('')}</div>
       ${body}
     </div>`;
   // A page on show is not loaded anew (losing where the human scrolled to) by a render that changes nothing.
   if (tab === 'artifacts' && html === shownArtifacts && $('#projectList iframe')) return;
   shownArtifacts = tab === 'artifacts' ? html : '';
-  // The chat's log keeps its place over a render; one that was at its end, or is new on the screen, shows its latest message.
-  const logWas = document.querySelector('[data-project="' + CSS.escape(p.id) + '"] [data-chat-log]');
-  const logTop = logWas && logWas.scrollTop + logWas.clientHeight < logWas.scrollHeight - 4 ? logWas.scrollTop : null;
-  // So do the logs of the tasks' conversations opened in the screen.
+  // The logs of the tasks' conversations opened in the screen keep their place over a render; one that was at its end, or is new on the screen, shows its latest message.
   const talkTops = {};
   for (const l of document.querySelectorAll('#projectList [data-talk-log]')) talkTops[l.dataset.talkLog] = l.scrollTop + l.clientHeight < l.scrollHeight - 4 ? l.scrollTop : null;
   $('#projectList').innerHTML = html;
-  const log = $('#projectList [data-chat-log]');
-  if (log) log.scrollTop = logTop == null ? log.scrollHeight : logTop;
   for (const l of document.querySelectorAll('#projectList [data-talk-log]')) { const top = talkTops[l.dataset.talkLog]; l.scrollTop = top == null ? l.scrollHeight : top; }
 }
 let shownArtifacts = '';
@@ -1280,13 +1234,6 @@ $('#projectForm').addEventListener('submit', e => {
 $('#projectList').addEventListener('submit', e => {
   const ins = e.target.closest('[data-instruct-form]');
   if (ins) { e.preventDefault(); sendInstruction(ins.closest('[data-project]').dataset.project); return; }
-  const chat = e.target.closest('[data-chat-form]');
-  if (chat) {
-    e.preventDefault();
-    const id = chat.closest('[data-project]').dataset.project, text = chat.querySelector('textarea').value.trim();
-    if (text && !chatOf(id).sending) sendChat(id, text);
-    return;
-  }
   const form = e.target.closest('[data-cand-add]');
   if (!form) return;
   e.preventDefault();
@@ -1362,11 +1309,6 @@ $('#projectList').addEventListener('click', e => {
     if (art) return;
   }
   if (has('[data-goto-set]')) return showView('settings', has('[data-goto-set]').dataset.gotoSet);
-  if (has('[data-chat-open]')) { chatOf(id).open = true; renderProjects(); return loadChat(id); }
-  if (has('[data-chat-close]')) { chatOf(id).open = false; return renderProjects(); }
-  if (has('[data-chat-clear]')) {
-    return api('DELETE', url + '/chat', {}).then(() => { const c = chatOf(id); c.messages = []; c.error = ''; renderProjects(); }).catch(showError);
-  }
   if (has('[data-project-save]')) {
     const v = {};
     for (const el of project.querySelectorAll('[data-p]')) v[el.dataset.p] = el.value;
